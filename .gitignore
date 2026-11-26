@@ -26,5 +26,6 @@ yarn-error.log*
 .env
 .env.*
 !.env.example
+!.env.production
 *-debug.log
 backups/
