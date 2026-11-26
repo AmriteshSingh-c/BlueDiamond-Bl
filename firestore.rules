@@ -1,0 +1,168 @@
+// Firestore security rules for BlueDiamond B/L.
+//
+// Who may do what is decided HERE, on the server. The React app only hides
+// buttons; these rules are what actually protect the data.
+//
+//   users/{uid}                     profile: role ("admin" | "user") and active flag.
+//                                   Written by an admin only. Nobody can change their own role.
+//   bldraft/{ownerUid}__{jobId}     B/Ls. A staff member reads/writes only their own,
+//                                   and only while unsigned. The admin reads all and may
+//                                   change nothing except the signature fields.
+//   users/{uid}/lanes/{laneId}      private suggestion history, one doc per consignor+consignee
+//   users/{uid}/parties/{id}        private address book
+//                                   Only that user can read or write them - not even the admin.
+//   bltemplates/{id}                print layouts: read by active users, written by the admin
+//   secure/signature                the admin's signature image: same
+//
+// A person with no profile, or with active == false, gets nothing at all.
+// Test these rules against the emulator with:  npm run test:rules
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- who is asking ----------
+    function signedIn() { return request.auth != null; }
+    function uid()      { return request.auth.uid; }
+    function profilePath(id) { return /databases/$(database)/documents/users/$(id); }
+    function active()   { return signedIn() && exists(profilePath(uid())) && get(profilePath(uid())).data.active == true; }
+    function isAdmin()  { return active() && get(profilePath(uid())).data.role == 'admin'; }
+    function isUser()   { return active() && get(profilePath(uid())).data.role == 'user'; }
+    function myEmail()  { return request.auth.token.email.lower(); }
+
+    // ---------- helpers ----------
+    function isSigned(d) { return d.get('sign', 'false') == 'true' || d.get('sign', 'false') == true; }
+    function max(d, k, n) { return d.get(k, '') is string && d.get(k, '').size() <= n; }
+
+    // Every field a B/L may contain. Anything else is rejected.
+    function validJob(d) {
+      return d.keys().hasOnly([
+        'JobNo', 'jobKey', 'Consignor', 'Consignee', 'NotifyParty', 'MTDNo', 'ShipmentRef',
+        'PlaceOfAcceptance', 'DateOfAcceptance', 'PortOfLoading', 'PortOfDischarge',
+        'VesselVoyage', 'PlaceOfDelivery', 'DateOfDelivery', 'ModeOfTransport', 'Route',
+        'ContainerNo', 'Marks', 'Description', 'attachedSheetMarks', 'attachedSheetDescription',
+        'GrossWeight', 'Measurement', 'DeliveryAgent', 'FreightAmount', 'NumberOfBl',
+        'PlaceAndDate', 'FreightPayable',
+        'typeText', 'templateId', 'sign', 'signedBy', 'signedAt',
+        'ownerUid', 'ownerEmail', 'lastEdited', 'createdAt', 'updatedAt'
+      ])
+      && d.JobNo is string && d.JobNo.size() > 0 && d.JobNo.size() <= 60
+      && d.jobKey == d.JobNo.lower()
+      && d.typeText in ['', 'bl', 'original']
+      && max(d, 'templateId', 80)
+      && max(d, 'Consignor', 1000) && max(d, 'Consignee', 1000) && max(d, 'NotifyParty', 1000)
+      && max(d, 'DeliveryAgent', 1000) && max(d, 'ContainerNo', 6000) && max(d, 'Marks', 6000)
+      && max(d, 'Description', 6000) && max(d, 'attachedSheetMarks', 12000)
+      && max(d, 'attachedSheetDescription', 12000) && max(d, 'GrossWeight', 6000)
+      && max(d, 'Measurement', 6000)
+      && max(d, 'MTDNo', 200) && max(d, 'ShipmentRef', 200) && max(d, 'PlaceOfAcceptance', 200)
+      && max(d, 'DateOfAcceptance', 200) && max(d, 'PortOfLoading', 200)
+      && max(d, 'PortOfDischarge', 200) && max(d, 'VesselVoyage', 200)
+      && max(d, 'PlaceOfDelivery', 200) && max(d, 'DateOfDelivery', 200)
+      && max(d, 'ModeOfTransport', 200) && max(d, 'Route', 200) && max(d, 'FreightAmount', 200)
+      && max(d, 'NumberOfBl', 200) && max(d, 'PlaceAndDate', 200) && max(d, 'FreightPayable', 200);
+    }
+
+    // ---------- profiles ----------
+    match /users/{userId} {
+      allow get: if signedIn() && (userId == uid() || isAdmin());
+      allow list: if isAdmin();
+
+      // The admin adds people. A new person starts active and must change the
+      // password the admin handed over.
+      allow create: if isAdmin() && userId != uid()
+        && request.resource.data.keys().hasOnly(['email', 'role', 'active', 'mustChangePassword', 'createdBy', 'createdAt'])
+        && request.resource.data.email is string
+        && request.resource.data.role in ['user', 'admin']
+        && request.resource.data.active == true
+        && request.resource.data.mustChangePassword == true
+        && request.resource.data.createdBy == uid();
+
+      allow update: if
+        // admin: change someone else's role or active flag (never their own)
+        (isAdmin() && userId != uid()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'active'])
+          && request.resource.data.role in ['user', 'admin'])
+        ||
+        // a person: only clear their own "must change password" flag
+        (active() && userId == uid()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
+          && request.resource.data.mustChangePassword == false);
+
+      allow delete: if false;
+
+      // Private to the person. The admin cannot read these either.
+      match /lanes/{laneId} {
+        allow read: if active() && userId == uid();
+        allow create, update: if active() && userId == uid()
+          && request.resource.data.keys().hasOnly(['fields', 'updatedAt'])
+          && request.resource.data.fields is map
+          && request.resource.data.fields.keys().size() <= 20;
+        allow delete: if active() && userId == uid();
+      }
+      match /parties/{partyId} {
+        allow read: if active() && userId == uid();
+        allow create, update: if active() && userId == uid()
+          && request.resource.data.keys().hasOnly(['key', 'name', 'text', 'n', 'j'])
+          && request.resource.data.name.size() <= 200
+          && request.resource.data.text.size() <= 1000;
+        allow delete: if active() && userId == uid();
+      }
+    }
+
+    // ---------- B/Ls ----------
+    match /bldraft/{jobId} {
+      // A staff member only ever sees their own; queries must filter by ownerUid.
+      // get: a staff member may also ask about an id that does not exist yet, as
+      // long as the id is in their own namespace (the app does this before saving).
+      // Asking about anybody else's id is refused whether or not it exists, so
+      // existence cannot be probed.
+      allow get: if isAdmin()
+        || (isUser() && (resource == null ? jobId.matches(uid() + '__.+') : resource.data.ownerUid == uid()));
+      allow list: if isAdmin() || (isUser() && resource.data.ownerUid == uid());
+
+      allow create: if isUser()
+        && request.resource.data.ownerUid == uid()
+        && jobId.matches(uid() + '__.+')
+        && request.resource.data.sign == 'false'
+        && request.resource.data.lastEdited == myEmail()
+        && validJob(request.resource.data);
+
+      allow update: if
+        // staff: own document, only while unsigned, and it stays unsigned
+        (isUser()
+          && resource.data.ownerUid == uid()
+          && !isSigned(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.sign == 'false'
+          && request.resource.data.lastEdited == myEmail()
+          && validJob(request.resource.data))
+        ||
+        // admin: signature fields only, and a signature must carry the admin's own e-mail
+        (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sign', 'signedBy', 'signedAt'])
+          && (request.resource.data.sign != 'true' || request.resource.data.signedBy == myEmail()));
+
+      allow delete: if false;
+    }
+
+    // ---------- layouts and signature ----------
+    match /bltemplates/{templateId} {
+      allow read: if active();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['name', 'pages', 'updatedBy', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 80
+        && request.resource.data.pages is map;
+      allow delete: if isAdmin();
+    }
+
+    match /secure/signature {
+      allow read: if active();
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['dataUrl', 'updatedBy', 'updatedAt'])
+        && request.resource.data.dataUrl is string
+        && request.resource.data.dataUrl.size() <= 120000;
+    }
+
+    // Everything else is closed.
+  }
+}

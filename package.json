@@ -1,12 +1,11 @@
 {
-  "name": "firebase-auth-yt",
+  "name": "bluediamond-bl",
   "version": "0.1.0",
   "private": true,
   "dependencies": {
     "@testing-library/jest-dom": "^5.14.1",
     "@testing-library/react": "^12.0.0",
     "@testing-library/user-event": "^13.2.1",
-    "dotenv": "^16.3.1",
     "firebase": "^9.6.10",
     "react": "18",
     "react-dom": "18",
@@ -20,7 +19,10 @@
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",
-    "eject": "react-scripts eject"
+    "eject": "react-scripts eject",
+    "emulators": "node scripts/emulators.js",
+    "seed": "node scripts/seed-emulator.js",
+    "test:rules": "node rules-tests/run.js"
   },
   "eslintConfig": {
     "extends": [
@@ -43,6 +45,8 @@
   "devDependencies": {
     "autoprefixer": "^10.4.4",
     "postcss": "^8.4.12",
-    "tailwindcss": "^3.3.5"
+    "tailwindcss": "^3.3.5",
+    "firebase-tools": "15.37.0",
+    "@firebase/rules-unit-testing": "2.0.7"
   }
 }
