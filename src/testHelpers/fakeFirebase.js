@@ -165,13 +165,15 @@ const authObj = {
 };
 const auth = {
   getAuth: () => authObj,
-  signInWithEmailAndPassword: async (_a, email, password) => {
+  signInWithEmailAndPassword: async (a, email, password) => {
     if (state.signInDelay) await new Promise((r) => setTimeout(r, state.signInDelay));
     if (!email) throw authErr("auth/invalid-email");
     const key = email.toLowerCase();
     const u = state.users[key];
     if (!u || u.password !== password) throw authErr("auth/invalid-credential");
-    state.currentUser = { uid: u.uid || uidOf(key), email: key };
+    const user = { uid: u.uid || uidOf(key), email: key };
+    if (a && a.secondary) return { user }; // a secondary instance never changes who is signed in
+    state.currentUser = user;
     notifyAuth();
     return { user: state.currentUser };
   },

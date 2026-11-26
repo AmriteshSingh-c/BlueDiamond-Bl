@@ -5,8 +5,8 @@
 // password-reset e-mail. A deactivated person can still authenticate with
 // Firebase, but the security rules give them no data at all and the app signs
 // them out.
-import { createUserWithEmailAndPassword } from "firebase/auth";
-import { collection, doc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword } from "firebase/auth";
+import { collection, doc, getDoc, onSnapshot, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { db, withSecondaryAuth } from "./firebase";
 import { AppError } from "./errors";
 import { sendReset } from "./auth";
@@ -54,23 +54,49 @@ export async function inviteUser(admin, { email, role, password }) {
   if (!password || password.length < 8) {
     throw new AppError("weak-password", "The password must be at least 8 characters.");
   }
+  // 1. create the sign-in account on a throw-away instance (so the admin stays signed in)
   let uid;
   try {
     uid = await withSecondaryAuth(async (secondAuth) => {
-      const cred = await createUserWithEmailAndPassword(secondAuth, clean, password);
-      return cred.user.uid;
+      try {
+        const cred = await createUserWithEmailAndPassword(secondAuth, clean, password);
+        return cred.user.uid;
+      } catch (e) {
+        if (!e || e.code !== "auth/email-already-in-use") throw e;
+        // The account may exist from an earlier attempt that failed before its profile
+        // was saved. With the same temporary password we can find it and finish the job.
+        let cred;
+        try {
+          cred = await signInWithEmailAndPassword(secondAuth, clean, password);
+        } catch (signInError) {
+          throw e; // a different password: it is somebody else's complete account
+        }
+        const existing = await getDoc(doc(db, "users", cred.user.uid));
+        if (existing.exists()) throw e; // a complete account: really a duplicate
+        return cred.user.uid;
+      }
     });
   } catch (e) {
     throw new AppError(e.code || "create-failed", authMessage(e));
   }
-  await setDoc(doc(db, "users", uid), {
-    email: clean,
-    role,
-    active: true,
-    mustChangePassword: true,
-    createdBy: admin.uid,
-    createdAt: serverTimestamp(),
-  });
+  // 2. the profile (role, active flag). If this fails the account exists without one;
+  // adding the same e-mail and temporary password again repairs it.
+  try {
+    await setDoc(doc(db, "users", uid), {
+      email: clean,
+      role,
+      active: true,
+      mustChangePassword: true,
+      createdBy: admin.uid,
+      createdAt: serverTimestamp(),
+    });
+  } catch (e) {
+    throw new AppError(
+      "profile-failed",
+      "The sign-in account was created but its access record could not be saved. " +
+        "Add the same e-mail with the same temporary password again to finish."
+    );
+  }
   return { uid, email: clean };
 }
 

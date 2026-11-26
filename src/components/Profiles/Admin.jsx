@@ -69,16 +69,16 @@ const TEMPLATE_SAMPLE_VALUES = {
 };
 
 const Admin = () => {
-  const { user, role } = UserAuth();
+  const { user, role, loading } = UserAuth();
   const [BlDrafts, setBlDrafts] = useState([]);
-  const [currJob, setCurrJob] = useState({});
+  const [currJobSnapshot, setCurrJob] = useState({});
   const [SearchText, setSearchText] = useState("");
   const [templateImage, setTemplateImage] = useState("");
   const [templateLayout, setTemplateLayout] = useState(DEFAULT_LAYOUT);
   const [selectedTemplateField, setSelectedTemplateField] = useState("Consignor");
   const previewContainerRef = useRef(null);
   const [showApprovalModal, setShowApprovalModal] = useState(false);
-  const [selectedApprovalJob, setSelectedApprovalJob] = useState(null);
+  const [approvalSnapshot, setSelectedApprovalJob] = useState(null);
   const [activeAdminSection, setActiveAdminSection] = useState("document-setup");
   const [menuOpen, setMenuOpen] = useState(true);
   const [showRevisionModal, setShowRevisionModal] = useState(false);
@@ -106,8 +106,8 @@ const Admin = () => {
   };
 
   useEffect(() => {
-    loadTemplateConfig();
-  }, []);
+    if (role === "admin") loadTemplateConfig();
+  }, [role]);
 
   const handleTemplateUpload = async (event) => {
     const file = event.target.files?.[0];
@@ -210,22 +210,28 @@ const Admin = () => {
     }
   };
 
-  useEffect(
-    () =>
-      subscribeAllJobs(setBlDrafts, (err) => toast("Could not load jobs: " + err.message)),
-    []
-  );
+  // Admin-only listeners: never started for anybody else (or while the profile is loading).
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    return subscribeAllJobs(setBlDrafts, (err) => toast("Could not load jobs: " + err.message));
+  }, [role]);
 
-  useEffect(
-    () =>
-      subscribeUsers(setPeople, (err) => toast("Could not load the team: " + err.message)),
-    []
-  );
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    return subscribeUsers(setPeople, (err) => toast("Could not load the team: " + err.message));
+  }, [role]);
+
+  // The open job and the review window always show the CURRENT document, so the admin
+  // can never approve content that was changed after it was opened.
+  const live = (snapshot) =>
+    snapshot && snapshot._id ? BlDrafts.find((d) => d._id === snapshot._id) || snapshot : snapshot;
+  const currJob = live(currJobSnapshot);
+  const selectedApprovalJob = live(approvalSnapshot);
 
   useEffect(() => {
     setPendingPage(1);
     setApprovedPage(1);
-  }, [pageSize]);
+  }, [pageSize, SearchText]);
 
   const pendingDrafts = Array.isArray(BlDrafts)
     ? BlDrafts.filter((draft) => draft.sign === "false" || draft.sign === false)
@@ -249,6 +255,12 @@ const Admin = () => {
 
   const totalPendingPages = Math.max(1, Math.ceil(filteredPendingDrafts.length / pageSize));
   const totalApprovedPages = Math.max(1, Math.ceil(filteredApprovedDrafts.length / pageSize));
+
+  // Approving the last row of the last page must not leave the view on a page that no longer exists.
+  useEffect(() => {
+    setPendingPage((page) => Math.min(page, totalPendingPages));
+    setApprovedPage((page) => Math.min(page, totalApprovedPages));
+  }, [totalPendingPages, totalApprovedPages]);
 
   const paginatedPendingDrafts = filteredPendingDrafts.slice(
     (pendingPage - 1) * pageSize,
@@ -313,6 +325,7 @@ const Admin = () => {
         toUid: to.uid,
         toEmail: to.email,
         comment: revisionComment.trim(),
+        jobKey: draft.jobKey,
       });
       await sendRevisionNotice({
         job: draft,
@@ -344,8 +357,11 @@ const Admin = () => {
       return;
     }
 
-    const match = [...pendingDrafts, ...approvedDrafts].find((draft) =>
-      (draft.JobNo || "").toLowerCase().includes(query.toLowerCase())
+    const needle = query.toLowerCase();
+    const match = [...pendingDrafts, ...approvedDrafts].find(
+      (draft) =>
+        (draft.JobNo || "").toLowerCase().includes(needle) ||
+        (draft.Consignor || "").toLowerCase().includes(needle)
     );
 
     if (match) {
@@ -404,6 +420,10 @@ const Admin = () => {
       toast(error.message || "Unable to update the role");
     }
   };
+
+  if (loading) {
+    return <p className="py-10 text-center text-slate-500">Loading…</p>;
+  }
 
   if (user && role === "admin") {
     return (
@@ -875,7 +895,7 @@ const Admin = () => {
                       <tbody>
                         {paginatedPendingDrafts.length ? (
                           paginatedPendingDrafts.map((draft) => (
-                            <tr key={draft.JobNo} className="border-t border-slate-200 hover:bg-slate-50">
+                            <tr key={draft._id} className="border-t border-slate-200 hover:bg-slate-50">
                               <td className="px-4 py-3 font-semibold text-slate-900">{draft.JobNo}</td>
                               <td className="px-4 py-3">{draft.Consignor || "—"}</td>
                               <td className="px-4 py-3">{draft.lastEdited || "N/A"}</td>
@@ -960,7 +980,7 @@ const Admin = () => {
                       <tbody>
                         {paginatedApprovedDrafts.length ? (
                           paginatedApprovedDrafts.map((draft) => (
-                            <tr key={draft.JobNo} className="border-t border-slate-200 hover:bg-emerald-50/40">
+                            <tr key={draft._id} className="border-t border-slate-200 hover:bg-emerald-50/40">
                               <td className="px-4 py-3 font-semibold text-slate-900">{draft.JobNo}</td>
                               <td className="px-4 py-3">{draft.Consignor || "—"}</td>
                               <td className="px-4 py-3">{draft.approvedBy || draft.lastEdited || "Admin"}</td>
@@ -1085,7 +1105,7 @@ const Admin = () => {
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <div className="mb-4 flex items-center justify-between">
                       <h4 className="text-lg font-bold text-slate-900">Review draft</h4>
-                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-amber-700">Pending</span>
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-1 text-xs font-semibold uppercase tracking-[0.12em] text-amber-700">{selectedApprovalJob.status === "revision_requested" ? "Revision" : "Pending"}</span>
                     </div>
 
                     <div className="grid gap-3 sm:grid-cols-2">

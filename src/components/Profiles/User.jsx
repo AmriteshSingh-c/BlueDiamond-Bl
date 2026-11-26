@@ -5,7 +5,7 @@ import { EditComponent } from "../EditComponent/EditComponent";
 import { subscribeMyNotifications, markRead } from "../../services/notifications";
 
 const User = () => {
-  const { user, role } = UserAuth();
+  const { user, role, loading } = UserAuth();
   const [notifications, setNotifications] = useState([]);
   const [selectedJobNo, setSelectedJobNo] = useState("");
   const [activeUserSection, setActiveUserSection] = useState("workspace");
@@ -47,6 +47,10 @@ const User = () => {
   const markAllRead = async () => {
     await Promise.all(notifications.filter((n) => !n.read).map((n) => markRead(n.id)));
   };
+
+  if (loading) {
+    return <p className="py-10 text-center text-slate-500">Loading…</p>;
+  }
 
   if (user && role === "user") {
     return (

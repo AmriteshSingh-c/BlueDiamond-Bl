@@ -163,8 +163,19 @@ export const revokeApproval = (id) =>
 
 // Sends a B/L back: it moves to the chosen staff member (so they can see and edit
 // it) and is flagged for revision. The caller then notifies them.
-export const requestRevision = (id, { toUid, toEmail, comment }) =>
-  setDoc(
+export async function requestRevision(id, { toUid, toEmail, comment, jobKey }) {
+  if (jobKey) {
+    const same = await getDocs(
+      query(collection(db, COL), where("ownerUid", "==", toUid), where("jobKey", "==", jobKey), limit(3))
+    );
+    if (same.docs.some((d) => d.id !== id)) {
+      throw new AppError(
+        "duplicate",
+        `${toEmail} already has a B/L with this Job No. Choose someone else, or ask them to rename theirs.`
+      );
+    }
+  }
+  return setDoc(
     doc(db, COL, id),
     {
       sign: "false",
@@ -179,3 +190,4 @@ export const requestRevision = (id, { toUid, toEmail, comment }) =>
     },
     { merge: true }
   );
+}
