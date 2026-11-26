@@ -72,8 +72,11 @@ const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
       if (["shipped", "shipDate", "sign", "lastEdited", "attachedSheets", "showSignature", "showStamp", "JobNo"].includes(k)) continue;
       if (g[k] !== v) { contentBad++; sample = `${s.id}.${k}`; break; }
     }
-    if (g.JobNo !== String(s.f.JobNo).trim()) { contentBad++; sample = `${s.id}.JobNo`; }
-    if (g.jobKey !== String(s.f.JobNo).trim().toLowerCase()) keyBad++;
+    // a colliding Job No gets " (2)", " (3)" added; otherwise it must be unchanged
+    const srcNo = String(s.f.JobNo).trim();
+    const renamed = new RegExp("^" + srcNo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " \\(\\d+\\)$").test(g.JobNo);
+    if (g.JobNo !== srcNo && !renamed) { contentBad++; sample = `${s.id}.JobNo`; }
+    if (g.jobKey !== String(g.JobNo).trim().toLowerCase()) keyBad++;
     if (g.ownerUid !== s.ownerUid || g.ownerEmail !== byUid.get(s.ownerUid).emailLc) ownerBad++;
     if (!m.newId.startsWith(s.ownerUid + "__") || !m.newId.startsWith(`${s.ownerUid}__${jobIdFor(s.f.JobNo)}`)) prefixBad++;
     if (s.orphan && g.ownerUid !== admin.uid) ownerBad++;
@@ -82,7 +85,7 @@ const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
   }
   check("content of every kept field identical to the source (no data loss)", contentBad === 0, `${contentBad} bad ${sample}`);
   check("owner = account of lastEdited; inactive/unknown editors -> admin", ownerBad === 0, `${ownerBad} bad`);
-  check("id = ownerUid__jobId (~n only on collisions)", prefixBad === 0, `${prefixBad} bad`);
+  check("id = ownerUid__jobId (Job No gets (n) only on collisions)", prefixBad === 0, `${prefixBad} bad`);
   check("jobKey = JobNo.trim().lower()", keyBad === 0, `${keyBad} bad`);
   check("sign is a string 'true'/'false' in every doc and matches the source", signBad === 0 &&
     [...got.values()].every((g) => g.sign === "true" || g.sign === "false"), `${signBad} bad`);
@@ -138,12 +141,12 @@ const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
         const v = String(f[k] == null ? "" : f[k]).trim();
         if (!v) continue;
         const key = k + "\u0000" + valueKey(v);
-        (lane.get(key) || lane.set(key, new Set()).get(key)).add(jobIdFor(f.JobNo));
+        (lane.get(key) || lane.set(key, new Set()).get(key)).add(mapBySource.get(s.id).newId.slice(s.ownerUid.length + 2));
       }
     }
     for (const t of [f.Consignor, f.Consignee]) {
       const pid = partyIdFor(t);
-      if (pid) (bag.parties.get(pid) || bag.parties.set(pid, new Set()).get(pid)).add(jobIdFor(f.JobNo));
+      if (pid) (bag.parties.get(pid) || bag.parties.set(pid, new Set()).get(pid)).add(mapBySource.get(s.id).newId.slice(s.ownerUid.length + 2));
     }
   }
   let leak = 0, wrongN = 0, tooMany = 0, laneDocs = 0, partyDocs = 0, partyBad = 0, missingLane = 0;

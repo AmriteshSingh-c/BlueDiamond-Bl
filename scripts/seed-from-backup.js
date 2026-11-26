@@ -20,7 +20,8 @@ const PASSWORD = "Test#12345";
   for (const u of users) {
     const r = await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo-key`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // "owner" is the emulator's admin token: it is what allows choosing the uid
+      headers: { "Content-Type": "application/json", Authorization: "Bearer owner" },
       body: JSON.stringify({ localId: u.uid, email: u.email, password: PASSWORD, returnSecureToken: false }),
     });
     const body = await r.json();

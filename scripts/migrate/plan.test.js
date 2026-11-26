@@ -52,14 +52,16 @@ test("jobId never becomes '.', '..' or __x__", () => {
   assert.equal(jobIdFor("  "), "_blank");
 });
 
-test("collisions keep both documents (~2, ~3), newest keeps the plain id", () => {
+test("collisions keep every document: the newest keeps the Job No, the others become \"(2)\", \"(3)\"", () => {
   const p = plan([
     doc("0627", base({ JobNo: "0627", Description: "old" }), "2024-01-01T00:00:00Z"),
     doc(" 0627", base({ JobNo: "0627", Description: "newer" }), "2024-03-01T00:00:00Z"),
     doc("0", base({ JobNo: "0627", Description: "oldest" }), "2023-01-01T00:00:00Z"),
   ]);
   const ids = bl(p).map((d) => d.path).sort();
-  assert.deepEqual(ids, ["bldraft/uRAM__0627", "bldraft/uRAM__0627~2", "bldraft/uRAM__0627~3"]);
+  assert.deepEqual(ids, ["bldraft/uRAM__0627", "bldraft/uRAM__0627 (2)", "bldraft/uRAM__0627 (3)"]);
+  assert.equal(byPath(p, "bldraft/uRAM__0627 (2)").data.JobNo, "0627 (2)");
+  assert.equal(byPath(p, "bldraft/uRAM__0627 (2)").data.jobKey, "0627 (2)");
   assert.equal(byPath(p, "bldraft/uRAM__0627").data.Description, "newer");
   assert.equal(p.report.collisions.length, 1);
   assert.equal(p.report.collisions[0].sources.length, 3);
@@ -215,13 +217,13 @@ test("lane values: n = distinct jobs, j = last job, at = ISO, max 12 most used p
   assert.ok(lane.updatedAt instanceof Date);
 });
 
-test("the same job counted twice (collision) does not inflate n; empty values are skipped", () => {
+test("two documents with the same Job No are two jobs (the second becomes \"1 (2)\"); empty values are skipped", () => {
   const p = plan([
     doc("a", base({ JobNo: "1", Route: "R1", Marks: "" })),
     doc(" a", base({ JobNo: "1", Route: "R1" })),
   ]);
   const lane = byPath(p, `users/uRAM/lanes/${laneIdFor("ACME LTD", "BETA GMBH")}`).data;
-  assert.equal(lane.fields.Route.r1.n, 1);
+  assert.equal(lane.fields.Route.r1.n, 2);
   assert.ok(!("Marks" in lane.fields));
 });
 

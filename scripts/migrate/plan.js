@@ -141,7 +141,15 @@ function buildPlan(backup, authUsers, opts = {}) {
   }
   for (const [base, list] of groups) {
     list.sort((a, b) => b.updateTime - a.updateTime || (a.d.id < b.d.id ? -1 : a.d.id > b.d.id ? 1 : 0));
-    list.forEach((s, i) => { s.newId = i === 0 ? base : `${base}~${i + 1}`; });
+    // The newest keeps the Job No. The others get "(2)", "(3)" added to the Job No itself, so
+    // every B/L stays reachable by search and the rules (jobKey == Job No in lower case) hold.
+    list.forEach((s, i) => {
+      if (i > 0) {
+        s.jobNo = `${s.jobNo} (${i + 1})`;
+        s.jobId = jobIdFor(s.jobNo);
+      }
+      s.newId = `${s.owner.uid}__${s.jobId}`;
+    });
     if (list.length > 1) {
       report.collisions.push({
         newId: base, owner: list[0].owner.email,
