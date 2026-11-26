@@ -21,3 +21,10 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Secrets, emulator logs and local backups
+.env
+.env.*
+!.env.example
+*-debug.log
+backups/
