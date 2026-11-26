@@ -1,0 +1,1 @@
+{"firestore":{"port":8183},"emulators":{"firestore":{"port":8183},"ui":{"enabled":false},"singleProjectMode":true}}

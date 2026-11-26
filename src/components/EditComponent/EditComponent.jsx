@@ -2,14 +2,16 @@ import "./EditComponent.css";
 import { useState, useCallback } from "react";
 import React, { useRef, useEffect } from "react";
 import { UserAuth } from "../../context/AuthContext";
+import { messageOf, AppError } from "../../services/errors";
+import { findOwnJob, saveJob } from "../../services/jobs";
 import {
-  onSnapshot,
-  collection,
-  setDoc,
-  doc,
-  getDoc,
-} from "firebase/firestore";
-import { db } from "../../firebase";
+  laneIdFor,
+  loadLane,
+  recordLane,
+  recordParties,
+  suggestFromLane,
+  SUGGEST_KEYS,
+} from "../../services/suggestions";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import { ComponentToPrint } from "../ComponentToPrint/ComponentToPrint";
@@ -49,58 +51,15 @@ export const EditComponent = ({ selectedJobNo }) => {
   const [attachedSheets, setAttachedSheets] = useState([
     { id: 1, marks: "", description: "" },
   ]);
-  const [fieldSuggestions, setFieldSuggestions] = useState({});
 
   const { user } = UserAuth();
 
   const componentRef = useRef();
   const attachedSheetsRef = useRef();
-  const [BlDrafts, setBlDrafts] = useState([]);
+  const [loadedId, setLoadedId] = useState(null);
+  const [loadedDoc, setLoadedDoc] = useState(null);
+  const [lane, setLane] = useState({});
   const [SearchText, setSearchText] = useState("");
-
-  const normalizeConsignorKey = (value) => {
-    const normalized = (value || "").trim().toLowerCase();
-    return normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "new-consignor";
-  };
-
-  const saveConsignorFieldSuggestion = async (fieldName, fieldValue) => {
-    const ignoredFields = ["Consignee", "NotifyParty", "Consignor"];
-    if (
-      ignoredFields.includes(fieldName) ||
-      !db ||
-      !fieldName ||
-      !fieldValue ||
-      !Consignor.trim()
-    ) {
-      return;
-    }
-
-    const key = normalizeConsignorKey(Consignor);
-    const value = String(fieldValue).trim();
-    if (!value) {
-      return;
-    }
-
-    const docRef = doc(db, "consignorProfiles", key);
-    const snapshot = await getDoc(docRef);
-    const existing = snapshot.exists() ? snapshot.data().fieldValues || {} : {};
-    const currentValues = Array.isArray(existing[fieldName]) ? existing[fieldName] : [];
-    const mergedValues = [...new Set([value, ...currentValues])].slice(0, 25);
-
-    const nextData = {
-      consignor: Consignor.trim(),
-      fieldValues: {
-        ...existing,
-        [fieldName]: mergedValues,
-      },
-    };
-
-    await setDoc(docRef, nextData, { merge: true });
-    setFieldSuggestions((prev) => ({
-      ...prev,
-      [fieldName]: mergedValues,
-    }));
-  };
 
   const normalizeAttachedSheets = (value) => {
     if (!Array.isArray(value) || value.length === 0) {
@@ -212,56 +171,57 @@ export const EditComponent = ({ selectedJobNo }) => {
     }
   };
 
+  // Suggestions come only from THIS person's earlier B/Ls for THIS exact
+  // consignor + consignee pair. The lane is cleared the moment the pair changes, so
+  // nothing from a previous pair can appear under a new one.
+  const laneId = laneIdFor(Consignor, Consignee);
   useEffect(() => {
-    if (!db) {
-      setBlDrafts([]);
-      setFieldSuggestions({});
+    setLane({});
+    if (!laneId || !user?.uid) {
       return undefined;
     }
-
-    return onSnapshot(collection(db, "bldraft"), (snapshot) => {
-      setBlDrafts(snapshot.docs.map((document) => document.data()));
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!db || !Consignor.trim()) {
-      setFieldSuggestions({});
-      return undefined;
-    }
-
-    const fetchSuggestions = async () => {
-      const profile = await getDoc(doc(db, "consignorProfiles", normalizeConsignorKey(Consignor)));
-      if (profile.exists()) {
-        setFieldSuggestions(profile.data().fieldValues || {});
-      } else {
-        setFieldSuggestions({});
-      }
+    let live = true;
+    const t = setTimeout(() => {
+      loadLane(user.uid, laneId)
+        .then((fields) => live && setLane(fields))
+        .catch(() => {});
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(t);
     };
+  }, [laneId, user?.uid]);
 
-    fetchSuggestions();
-    return undefined;
-  }, [Consignor]);
+  const fieldSuggestions = React.useMemo(
+    () =>
+      Object.fromEntries(
+        SUGGEST_KEYS.map((name) => [name, suggestFromLane(lane, name, "", 12)]).filter(
+          ([, values]) => values.length > 0
+        )
+      ),
+    [lane]
+  );
 
-  const loadDraftByJobNo = useCallback((jobNo) => {
+  const loadDraftByJobNo = useCallback(async (jobNo) => {
     const normalizedJobNo = (jobNo || "").trim();
-    if (!normalizedJobNo) {
+    if (!normalizedJobNo || !user?.uid) {
       return;
     }
 
-    let curr = {};
-    BlDrafts.forEach((docs) => {
-      Object.keys(docs).forEach((key) => {
-        if (key === "JobNo" && docs[key] === normalizedJobNo) {
-          curr = { ...docs };
-        }
-      });
-    });
+    let curr = null;
+    try {
+      curr = await findOwnJob(user.uid, normalizedJobNo);
+    } catch (err) {
+      toast("Could not search: " + messageOf(err));
+      return;
+    }
 
-    if (!curr.JobNo) {
+    if (!curr) {
       toast("No matching draft found for this job number.");
       return;
     }
+    setLoadedId(curr._id);
+    setLoadedDoc(curr);
 
     setConsignee(curr.Consignee ? curr.Consignee : "");
     setConsignor(curr.Consignor ? curr.Consignor : "");
@@ -307,7 +267,7 @@ export const EditComponent = ({ selectedJobNo }) => {
     );
     setText("Edit");
     toast("Fetched Sucessfully");
-  }, [BlDrafts]);
+  }, [user?.uid]);
 
   useEffect(() => {
     if (selectedJobNo) {
@@ -341,7 +301,7 @@ export const EditComponent = ({ selectedJobNo }) => {
         description: sheet.description || "",
       }));
 
-    const payload = {
+    const content = {
       Consignee: Consignee,
       Consignor: Consignor,
       NotifyParty: NotifyParty,
@@ -367,10 +327,8 @@ export const EditComponent = ({ selectedJobNo }) => {
       MTDNo: MTDNo,
       ShipmentRef: ShipmentRef,
       JobNo: JobNo,
-      sign: sign,
       showSignature: showSignature,
       showStamp: showStamp,
-      lastEdited: user ? user.email : "demo-user",
       typeText: typeText,
       attachedSheets: normalizedAttachedSheets,
       attachedSheetDescription:
@@ -378,17 +336,19 @@ export const EditComponent = ({ selectedJobNo }) => {
       attachedSheetMarks: normalizedAttachedSheets[0]?.marks || "",
     };
 
-    if (!db) {
-      const currentDrafts = JSON.parse(localStorage.getItem("blueDiamondLocalDrafts") || "[]");
-      const nextDrafts = [...currentDrafts.filter((entry) => entry.JobNo !== JobNo), payload];
-      localStorage.setItem("blueDiamondLocalDrafts", JSON.stringify(nextDrafts));
-      toast("Saved locally in the preview environment.");
-      return;
+    try {
+      const { id } = await saveJob(user, content, { loadedId });
+      setLoadedId(id);
+      setText("Edit");
+      toast("Saved SuccessFully");
+      // Remember the values for next time. Best effort: a failure here never
+      // affects the save itself.
+      Promise.all([recordLane(user.uid, content, id), recordParties(user.uid, content, id)])
+        .then(() => (laneId ? loadLane(user.uid, laneId).then(setLane) : null))
+        .catch((err) => console.warn("Could not update suggestions:", err.message));
+    } catch (err) {
+      toast.error(err instanceof AppError ? err.message : "Could not save: " + messageOf(err));
     }
-
-    const docRef = doc(db, "bldraft", JobNo);
-    await setDoc(docRef, payload);
-    toast("Saved SuccessFully");
   };
 
   return (
@@ -408,6 +368,13 @@ export const EditComponent = ({ selectedJobNo }) => {
 
       <div className="flex flex-col gap-6 xl:flex-row">
         <div className="panel flex-1 overflow-hidden">
+          {loadedDoc?.status === "revision_requested" && (
+            <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <p className="font-semibold">Changes requested by the admin</p>
+              {loadedDoc.revisionComment && <p className="mt-1">{loadedDoc.revisionComment}</p>}
+              <p className="mt-1 text-xs text-amber-800">Save the B/L again to send it back for approval.</p>
+            </div>
+          )}
           <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <h2 className="text-3xl font-bold text-slate-900">HOUSE B/L</h2>
             <div className="flex flex-col gap-3 sm:flex-row">
@@ -554,9 +521,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="port-of-loading-suggestions"
                   onChange={(e) => {
                     setPlaceOfLoading(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("PortOfLoading", e.target.value);
-                    }
                   }}
                 ></input>
                 {fieldSuggestions.PortOfLoading && (
@@ -576,9 +540,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="port-of-discharge-suggestions"
                   onChange={(e) => {
                     setPlaceOfDischarge(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("PortOfDischarge", e.target.value);
-                    }
                   }}
                 ></input>
                 {fieldSuggestions.PortOfDischarge && (
@@ -598,9 +559,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="vessel-voyage-suggestions"
                   onChange={(e) => {
                     setVesselVoyage(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("VesselVoyage", e.target.value);
-                    }
                   }}
                 ></input>
                 {fieldSuggestions.VesselVoyage && (
@@ -620,9 +578,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="place-of-delivery-suggestions"
                   onChange={(e) => {
                     setPlaceOfDelivery(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("PlaceOfDelivery", e.target.value);
-                    }
                   }}
                 ></input>
                 {fieldSuggestions.PlaceOfDelivery && (
@@ -653,9 +608,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="mode-of-transport-suggestions"
                   onChange={(e) => {
                     setModeOfTransport(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("ModeOfTransport", e.target.value);
-                    }
                   }}
                 ></input>
                 {fieldSuggestions.ModeOfTransport && (
@@ -677,9 +629,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                 list="route-suggestions"
                 onChange={(e) => {
                   setRoute(e.target.value);
-                  if (e.target.value.trim()) {
-                    saveConsignorFieldSuggestion("Route", e.target.value);
-                  }
                 }}
               ></input>
               {fieldSuggestions.Route && (
@@ -759,9 +708,6 @@ export const EditComponent = ({ selectedJobNo }) => {
                   list="delivery-agent-suggestions"
                   onChange={(e) => {
                     setDeliveryAgent(e.target.value);
-                    if (e.target.value.trim()) {
-                      saveConsignorFieldSuggestion("DeliveryAgent", e.target.value);
-                    }
                   }}
                 ></textarea>
                 {fieldSuggestions.DeliveryAgent && (

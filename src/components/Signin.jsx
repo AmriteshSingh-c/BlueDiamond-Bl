@@ -1,31 +1,63 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import { UserAuth } from '../context/AuthContext';
+import { homeFor } from '../config/roles';
+
+const friendlyError = (e) => {
+  switch (e && e.code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your connection and try again.';
+    case 'auth/user-disabled':
+      return 'This account has been disabled.';
+    default:
+      return 'Invalid email or password.';
+  }
+};
 
 const Signin = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const navigate = useNavigate();
-  const { signIn } = UserAuth();
+  const [submitting, setSubmitting] = useState(false);
+  const { signIn, logout, user, role, access, loading } = UserAuth();
+
+  // Signed in with Firebase but not allowed in (deactivated, or no profile): say so and sign out.
+  const blocked = !loading && !!user && !role;
+  useEffect(() => {
+    if (!blocked) return;
+    setSubmitting(false);
+    setError(
+      access === 'inactive'
+        ? 'This account has been deactivated. Please contact your administrator.'
+        : 'This account has no access yet. Please contact your administrator.'
+    );
+    logout();
+  }, [blocked, access, logout]);
+
+  // Already signed in: go straight to the right page.
+  if (!loading && user && role) {
+    return <Navigate to={homeFor(role)} replace />;
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
-
+    if (!email.trim() || !password) {
+      setError('Please enter your email and password.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      const result = await signIn(email, password);
-      const loggedInUser = result?.user || { email, role: email === 'admin@gmail.com' ? 'admin' : 'user' };
-      const userRole = loggedInUser.role || (loggedInUser.email === 'admin@gmail.com' ? 'admin' : 'user');
-
-      if (userRole === 'admin') {
-        navigate('/admin');
-      } else {
-        navigate('/user');
-      }
-    } catch (e) {
-      setError(e.message || 'Unable to sign in.');
-      console.log(e.message || e);
+      await signIn(email.trim(), password);
+      // The page changes by itself once the person's profile (role) arrives.
+    } catch (err) {
+      setSubmitting(false);
+      setError(friendlyError(err));
     }
   };
 
@@ -59,9 +91,12 @@ const Signin = () => {
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <div className="space-y-2">
-              <label className="block text-sm font-medium text-slate-700">Email Address</label>
+              <label htmlFor="signin-email" className="block text-sm font-medium text-slate-700">Email Address</label>
               <input
+                id="signin-email"
                 type="email"
+                autoComplete="username"
+                required
                 onChange={(e) => setEmail(e.target.value)}
                 className="input-field"
                 placeholder="you@example.com"
@@ -69,9 +104,12 @@ const Signin = () => {
             </div>
 
             <div className="space-y-2">
-              <label className="block text-sm font-medium text-slate-700">Password</label>
+              <label htmlFor="signin-password" className="block text-sm font-medium text-slate-700">Password</label>
               <input
+                id="signin-password"
                 type="password"
+                autoComplete="current-password"
+                required
                 onChange={(e) => setPassword(e.target.value)}
                 className="input-field"
                 placeholder="Enter your password"
@@ -86,9 +124,10 @@ const Signin = () => {
 
             <button
               type="submit"
-              className="primary-button w-full"
+              disabled={submitting}
+              className="primary-button w-full disabled:opacity-60"
             >
-              Sign In
+              {submitting ? 'Signing in…' : 'Sign In'}
             </button>
           </form>
         </div>

@@ -1,7 +1,8 @@
 import React from "react";
 import img from ".././../Attached Sheet_page-0001.jpg";
-import signImg from "../../Sign_page-0001.jpg";
+import { useSignature } from "../../hooks/useSignature";
 export const AttachedSheet = React.forwardRef((props, ref) => {
+  const signImg = useSignature(); // private (not part of the public website files)
   const {
     attachedSheetMarks,
     attachedSheetDescription,
@@ -63,7 +64,7 @@ export const AttachedSheet = React.forwardRef((props, ref) => {
           Approved
         </div>
       )}
-      {isApproved && showSignature && (
+      {isApproved && showSignature && signImg && (
         <div className="absolute left-[545px] top-[930px] bg-white/80">
           <img src={signImg} className="h-[85px] w-auto" alt="approval signature"></img>
         </div>

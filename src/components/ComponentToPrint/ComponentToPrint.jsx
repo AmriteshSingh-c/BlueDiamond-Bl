@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from "react";
 import img from "../../outline_page.jpg";
-import signImg from "../../Sign_page-0001.jpg";
-import { doc, getDoc } from "firebase/firestore";
-import { db } from "../../firebase";
+import { loadTemplate } from "../../services/settings";
+import { useSignature } from "../../hooks/useSignature";
 
 const DEFAULT_LAYOUT = {
   MTDNo: { top: 48, left: 600 },
@@ -29,15 +28,6 @@ const DEFAULT_LAYOUT = {
   NumberOfBl: { top: 874, left: 575 },
   PlaceAndDate: { top: 873, left: 635 },
   FreightPayable: { top: 930, left: 400 },
-};
-
-const getStoredTemplateConfig = () => {
-  try {
-    const saved = localStorage.getItem("blueDiamondBillTemplate");
-    return saved ? JSON.parse(saved) : null;
-  } catch (error) {
-    return null;
-  }
 };
 
 export const ComponentToPrint = React.forwardRef((props, ref) => {
@@ -78,6 +68,7 @@ export const ComponentToPrint = React.forwardRef((props, ref) => {
   const [activeTemplate, setActiveTemplate] = useState(templateImage || img);
   const [activeLayout, setActiveLayout] = useState({ ...DEFAULT_LAYOUT, ...(layout || {}) });
   const isApproved = sign === true || sign === "true";
+  const signImg = useSignature(); // private (not part of the public website files)
 
   useEffect(() => {
     const currentLayout = { ...DEFAULT_LAYOUT, ...(layout || {}) };
@@ -88,18 +79,13 @@ export const ComponentToPrint = React.forwardRef((props, ref) => {
     }
 
     const fetchTemplate = async () => {
-      if (db) {
-        const savedTemplate = await getDoc(doc(db, "systemSettings", "billTemplate"));
-        if (savedTemplate.exists()) {
-          const data = savedTemplate.data();
-          if (data?.image) setActiveTemplate(data.image);
-          if (data?.layout) setActiveLayout({ ...DEFAULT_LAYOUT, ...data.layout });
-        }
+      try {
+        const data = await loadTemplate();
+        if (data?.image) setActiveTemplate(data.image);
+        if (data?.layout) setActiveLayout({ ...DEFAULT_LAYOUT, ...data.layout });
+      } catch (error) {
+        // keep the built-in template if the saved one cannot be read
       }
-
-      const localTemplate = getStoredTemplateConfig();
-      if (localTemplate?.image) setActiveTemplate(localTemplate.image);
-      if (localTemplate?.layout) setActiveLayout({ ...DEFAULT_LAYOUT, ...localTemplate.layout });
     };
 
     fetchTemplate();
@@ -293,7 +279,7 @@ export const ComponentToPrint = React.forwardRef((props, ref) => {
           Approved
         </div>
       )}
-      {isApproved && showSignature && (
+      {isApproved && showSignature && signImg && (
         <div className="absolute left-[545px] top-[920px] bg-white/80">
           <img src={signImg} className="h-[85px] w-auto" alt="approval signature"></img>
         </div>

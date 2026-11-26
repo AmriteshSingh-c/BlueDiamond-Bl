@@ -2,40 +2,25 @@ import React, { useEffect, useMemo, useState } from "react";
 import Account from "../Account";
 import { UserAuth } from "../../context/AuthContext";
 import { EditComponent } from "../EditComponent/EditComponent";
-import { onSnapshot, collection, doc, setDoc } from "firebase/firestore";
-import { db } from "../../firebase";
+import { subscribeMyNotifications, markRead } from "../../services/notifications";
 
 const User = () => {
-  const { user } = UserAuth();
+  const { user, role } = UserAuth();
   const [notifications, setNotifications] = useState([]);
   const [selectedJobNo, setSelectedJobNo] = useState("");
   const [activeUserSection, setActiveUserSection] = useState("workspace");
   const [menuOpen, setMenuOpen] = useState(true);
 
+  // Only this person's own alerts are ever requested (and the rules check it too).
   useEffect(() => {
-    if (!user?.email) {
+    if (!user?.uid) {
       setNotifications([]);
       return undefined;
     }
-
-    if (!db) {
-      const stored = JSON.parse(localStorage.getItem("blueDiamondLocalNotifications") || "[]");
-      const items = stored
-        .filter((item) => item.userEmail === user.email)
-        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-      setNotifications(items);
-      return undefined;
-    }
-
-    return onSnapshot(collection(db, "notifications"), (snapshot) => {
-      const items = snapshot.docs
-        .map((document) => ({ id: document.id, ...document.data() }))
-        .filter((item) => item.userEmail === user.email)
-        .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-
-      setNotifications(items);
-    });
-  }, [user?.email]);
+    return subscribeMyNotifications(user.uid, setNotifications, (err) =>
+      console.error("Could not load alerts:", err.message)
+    );
+  }, [user?.uid]);
 
   const unreadCount = useMemo(
     () => notifications.filter((notification) => !notification.read).length,
@@ -43,25 +28,10 @@ const User = () => {
   );
 
   const markNotificationRead = async (notification) => {
-    if (!notification?.id) {
+    if (!notification?.id || notification.read) {
       return;
     }
-
-    if (!db) {
-      const stored = JSON.parse(localStorage.getItem("blueDiamondLocalNotifications") || "[]");
-      const updated = stored.map((item) =>
-        item.id === notification.id ? { ...item, read: true } : item
-      );
-      localStorage.setItem("blueDiamondLocalNotifications", JSON.stringify(updated));
-      setNotifications((prev) => prev.map((item) => (item.id === notification.id ? { ...item, read: true } : item)));
-      return;
-    }
-
-    await setDoc(
-      doc(db, "notifications", notification.id),
-      { ...notification, read: true },
-      { merge: true }
-    );
+    await markRead(notification.id);
   };
 
   const handleNotificationClick = async (notification) => {
@@ -75,30 +45,10 @@ const User = () => {
   };
 
   const markAllRead = async () => {
-    if (!notifications.length) {
-      return;
-    }
-
-    if (!db) {
-      const stored = JSON.parse(localStorage.getItem("blueDiamondLocalNotifications") || "[]");
-      const updated = stored.map((item) => ({ ...item, read: true }));
-      localStorage.setItem("blueDiamondLocalNotifications", JSON.stringify(updated));
-      setNotifications((prev) => prev.map((item) => ({ ...item, read: true })));
-      return;
-    }
-
-    await Promise.all(
-      notifications.map((notification) =>
-        setDoc(
-          doc(db, "notifications", notification.id),
-          { ...notification, read: true },
-          { merge: true }
-        )
-      )
-    );
+    await Promise.all(notifications.filter((n) => !n.read).map((n) => markRead(n.id)));
   };
 
-  if (user && user.role !== "admin" && user.email !== "admin@gmail.com") {
+  if (user && role === "user") {
     return (
       <div className="pb-10">
         <header className="sticky top-0 z-20 mb-6 rounded-[30px] border border-slate-200 bg-white/90 p-4 shadow-xl shadow-slate-200/60 backdrop-blur-sm">

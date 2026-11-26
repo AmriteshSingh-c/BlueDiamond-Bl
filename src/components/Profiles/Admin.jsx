@@ -2,8 +2,12 @@
 import React, { useState, useEffect, useRef } from "react";
 import Account from "../Account";
 import { UserAuth } from "../../context/AuthContext";
-import { onSnapshot, collection, setDoc, doc, getDoc } from "firebase/firestore";
-import { db } from "../../firebase";
+import { approveJob, requestRevision, revokeApproval, subscribeAllJobs } from "../../services/jobs";
+import { sendRevisionNotice } from "../../services/notifications";
+import { loadTemplate, saveTemplate } from "../../services/settings";
+import { generatePassword, inviteUser, sendPasswordReset, setActive, setRole, subscribeUsers } from "../../services/users";
+import { messageOf } from "../../services/errors";
+import { compressImage } from "../../utils/image";
 import { ComponentToPrint } from "../ComponentToPrint/ComponentToPrint";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -64,87 +68,8 @@ const TEMPLATE_SAMPLE_VALUES = {
   FreightPayable: "Collect",
 };
 
-const DEMO_LOCAL_DRAFTS = [
-  {
-    JobNo: "BL-1042",
-    Consignor: "BluePeak Logistics",
-    Consignee: "North Harbor Traders",
-    NotifyParty: "OceanOps Ltd",
-    PortOfLoading: "Jebel Ali",
-    PortOfDischarge: "Hamburg",
-    VesselVoyage: "MV Horizon 09",
-    PlaceOfDelivery: "Hamburg Port",
-    ModeOfTransport: "Sea",
-    MTDNo: "MTD-1042",
-    ShipmentRef: "SH-1042",
-    status: "pending",
-    sign: "false",
-    lastEdited: "normal@gmail.com",
-    createdAt: new Date().toISOString(),
-  },
-  {
-    JobNo: "BL-1043",
-    Consignor: "City Freight Co.",
-    Consignee: "Delta Trade Hub",
-    NotifyParty: "Global Cargo Services",
-    PortOfLoading: "Qasim",
-    PortOfDischarge: "Rotterdam",
-    VesselVoyage: "MV Anchor 14",
-    PlaceOfDelivery: "Rotterdam Gate",
-    ModeOfTransport: "Sea",
-    MTDNo: "MTD-1043",
-    ShipmentRef: "SH-1043",
-    status: "pending",
-    sign: "false",
-    lastEdited: "normal@gmail.com",
-    createdAt: new Date(Date.now() - 86400000).toISOString(),
-  },
-  {
-    JobNo: "BL-1038",
-    Consignor: "Atlas Trading",
-    Consignee: "Harbor Line",
-    NotifyParty: "Westport LLC",
-    PortOfLoading: "Karachi",
-    PortOfDischarge: "Dubai",
-    VesselVoyage: "MV Meridian 07",
-    PlaceOfDelivery: "Dubai Terminal",
-    ModeOfTransport: "Sea",
-    MTDNo: "MTD-1038",
-    ShipmentRef: "SH-1038",
-    sign: "true",
-    showSignature: true,
-    showStamp: true,
-    status: "approved",
-    approvedBy: "admin@gmail.com",
-    approvedAt: new Date(Date.now() - 172800000).toISOString(),
-    lastEdited: "admin@gmail.com",
-  },
-];
-
-const getLocalDrafts = () => {
-  try {
-    const stored = localStorage.getItem("blueDiamondLocalDrafts");
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
-      }
-    }
-  } catch (error) {
-    console.error("Unable to read local drafts", error);
-  }
-
-  localStorage.setItem("blueDiamondLocalDrafts", JSON.stringify(DEMO_LOCAL_DRAFTS));
-  return [...DEMO_LOCAL_DRAFTS];
-};
-
-const saveLocalDrafts = (drafts) => {
-  localStorage.setItem("blueDiamondLocalDrafts", JSON.stringify(drafts));
-  return drafts;
-};
-
 const Admin = () => {
-  const { user, createUser, listUsers, updateUser, removeUser } = UserAuth();
+  const { user, role } = UserAuth();
   const [BlDrafts, setBlDrafts] = useState([]);
   const [currJob, setCurrJob] = useState({});
   const [SearchText, setSearchText] = useState("");
@@ -164,35 +89,17 @@ const Admin = () => {
   const [approvedPage, setApprovedPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const pageSizeOptions = [10, 20, 30, 50];
-  const [localUsers, setLocalUsers] = useState([]);
+  const [people, setPeople] = useState([]);
   const [newUserEmail, setNewUserEmail] = useState("");
-  const [newUserPassword, setNewUserPassword] = useState("");
+  const [newUserPassword, setNewUserPassword] = useState(() => generatePassword());
   const [newUserRole, setNewUserRole] = useState("user");
   const [selectedUserEmail, setSelectedUserEmail] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-
-  const refreshUserList = () => {
-    setLocalUsers(listUsers());
-  };
 
   const loadTemplateConfig = async () => {
     try {
-      if (db) {
-        const templateSnapshot = await getDoc(doc(db, "systemSettings", "billTemplate"));
-        if (templateSnapshot.exists()) {
-          const data = templateSnapshot.data();
-          if (data?.image) setTemplateImage(data.image);
-          if (data?.layout) setTemplateLayout({ ...DEFAULT_LAYOUT, ...data.layout });
-          return;
-        }
-      }
-
-      const saved = localStorage.getItem("blueDiamondBillTemplate");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed?.image) setTemplateImage(parsed.image);
-        if (parsed?.layout) setTemplateLayout({ ...DEFAULT_LAYOUT, ...parsed.layout });
-      }
+      const data = await loadTemplate();
+      if (data?.image) setTemplateImage(data.image);
+      if (data?.layout) setTemplateLayout({ ...DEFAULT_LAYOUT, ...data.layout });
     } catch (error) {
       console.error("Template config unavailable", error);
     }
@@ -202,79 +109,17 @@ const Admin = () => {
     loadTemplateConfig();
   }, []);
 
-  const updateCurrJobField = (field, value) => {
-    setCurrJob((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-  };
-
-  const updateAttachedSheetField = (sheetIndex, field, value) => {
-    setCurrJob((prev) => {
-      const existingSheets = Array.isArray(prev.attachedSheets) && prev.attachedSheets.length
-        ? prev.attachedSheets
-        : [{ marks: prev.attachedSheetMarks || "", description: prev.attachedSheetDescription || "" }];
-
-      const nextSheets = existingSheets.map((sheet, index) => {
-        if (index !== sheetIndex) return sheet;
-        return {
-          ...sheet,
-          [field]: value,
-        };
-      });
-
-      return {
-        ...prev,
-        attachedSheets: nextSheets,
-        attachedSheetMarks: nextSheets[0]?.marks || "",
-        attachedSheetDescription: nextSheets[0]?.description || "",
-      };
-    });
-  };
-
-  const handleSaveAdjustment = async () => {
-    if (!currJob.JobNo) {
-      toast("Select a job before saving adjustments.");
-      return;
-    }
-
-    const billRecord = {
-      ...currJob,
-      lastEdited: user ? user.email : "admin",
-      sign: "false",
-    };
-
-    if (!db) {
-      const nextDrafts = (getLocalDrafts() || []).map((entry) =>
-        entry.JobNo === currJob.JobNo ? { ...entry, ...billRecord } : entry
-      );
-      setBlDrafts(saveLocalDrafts(nextDrafts));
-      toast("Bill draft updated successfully");
-      return;
-    }
-
-    await setDoc(doc(db, "bldraft", currJob.JobNo), billRecord);
-    toast("Bill draft updated successfully");
-  };
-
   const handleTemplateUpload = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const imageUrl = reader.result;
-      const payload = { image: imageUrl, layout: templateLayout };
-      setTemplateImage(String(imageUrl));
-
-      if (db) {
-        await setDoc(doc(db, "systemSettings", "billTemplate"), payload, { merge: true });
-      }
-
-      localStorage.setItem("blueDiamondBillTemplate", JSON.stringify(payload));
+    try {
+      const { dataUrl } = await compressImage(file, { maxWidth: 1240, maxChars: 850000 });
+      setTemplateImage(dataUrl);
+      await saveTemplate({ image: dataUrl, layout: templateLayout }, user.email);
       toast("New template image saved for the next user session");
-    };
-    reader.readAsDataURL(file);
+    } catch (error) {
+      toast(messageOf(error));
+    }
   };
 
   const updateTemplateLayout = (field, axis, value) => {
@@ -357,29 +202,25 @@ const Admin = () => {
   };
 
   const saveTemplateLayout = async () => {
-    const payload = { image: templateImage, layout: templateLayout };
-    if (db) {
-      await setDoc(doc(db, "systemSettings", "billTemplate"), payload, { merge: true });
+    try {
+      await saveTemplate({ image: templateImage, layout: templateLayout }, user.email);
+      toast("Template alignment saved successfully");
+    } catch (error) {
+      toast(messageOf(error));
     }
-    localStorage.setItem("blueDiamondBillTemplate", JSON.stringify(payload));
-    toast("Template alignment saved successfully");
   };
 
-  useEffect(() => {
-    if (!db) {
-      const demoDrafts = getLocalDrafts();
-      setBlDrafts(demoDrafts);
-      return undefined;
-    }
+  useEffect(
+    () =>
+      subscribeAllJobs(setBlDrafts, (err) => toast("Could not load jobs: " + err.message)),
+    []
+  );
 
-    return onSnapshot(collection(db, "bldraft"), (snapshot) => {
-      setBlDrafts(snapshot.docs.map((document) => document.data()));
-    });
-  }, []);
-
-  useEffect(() => {
-    refreshUserList();
-  }, []);
+  useEffect(
+    () =>
+      subscribeUsers(setPeople, (err) => toast("Could not load the team: " + err.message)),
+    []
+  );
 
   useEffect(() => {
     setPendingPage(1);
@@ -419,37 +260,19 @@ const Admin = () => {
     approvedPage * pageSize
   );
 
-  const activeRevisionUsers = (localUsers || [])
-    .filter((entry) => {
-      const email = (entry?.email || "").trim();
-      const role = (entry?.role || "").trim().toLowerCase();
-      return email && role !== "admin" && email.toLowerCase() !== "admin@gmail.com";
-    })
-    .map((entry) => entry.email);
+  const activeStaff = people.filter((entry) => entry.role === "user" && entry.active);
+  const activeRevisionUsers = activeStaff.map((entry) => entry.email);
 
   const handleSign = async () => {
-    if (currJob.JobNo) {
-      const payload = {
-        ...currJob,
-        sign: "true",
-        showSignature: currJob.showSignature !== undefined ? currJob.showSignature : true,
-        showStamp: currJob.showStamp !== undefined ? currJob.showStamp : true,
-      };
-
-      if (!db) {
-        const nextDrafts = (getLocalDrafts() || []).map((entry) =>
-          entry.JobNo === currJob.JobNo ? { ...entry, ...payload } : entry
-        );
-        setBlDrafts(saveLocalDrafts(nextDrafts));
-        toast("Placed Sign and Saved SuccessFully");
-        return;
-      }
-
-      const docRef = doc(db, "bldraft", currJob.JobNo);
-      await setDoc(docRef, payload);
-      toast("Placed Sign and Saved SuccessFully");
-    } else {
+    if (!currJob._id) {
       toast("Please Preview First");
+      return;
+    }
+    try {
+      await approveJob(currJob._id, user.email);
+      toast("Placed Sign and Saved SuccessFully");
+    } catch (error) {
+      toast("Could not approve: " + messageOf(error));
     }
   };
 
@@ -460,107 +283,51 @@ const Admin = () => {
   };
 
   const handleApproveJob = async (draft) => {
-    if (!draft?.JobNo) {
+    if (!draft?._id) {
       toast("Select a valid job to approve.");
       return;
     }
-
-    const payload = {
-      ...draft,
-      sign: "true",
-      showSignature: draft.showSignature !== undefined ? draft.showSignature : true,
-      showStamp: draft.showStamp !== undefined ? draft.showStamp : true,
-      status: "approved",
-      approvedBy: user ? user.email : "admin",
-      approvedAt: new Date().toISOString(),
-      revisionComment: draft.revisionComment || "",
-    };
-
-    if (!db) {
-      const nextDrafts = (getLocalDrafts() || []).map((entry) =>
-        entry.JobNo === draft.JobNo ? { ...entry, ...payload } : entry
-      );
-      setBlDrafts(saveLocalDrafts(nextDrafts));
+    try {
+      await approveJob(draft._id, user.email);
       toast(`Job ${draft.JobNo} approved successfully`);
-      return;
+    } catch (error) {
+      toast("Could not approve: " + messageOf(error));
     }
-
-    await setDoc(doc(db, "bldraft", draft.JobNo), payload);
-    toast(`Job ${draft.JobNo} approved successfully`);
   };
 
   const handleSendForRevision = async (draft) => {
-    if (!draft?.JobNo) {
+    if (!draft?._id) {
       toast("Select a valid job to send back for revision.");
       return;
     }
-
-    const recipient = revisionRecipient || activeRevisionUsers[0] || draft.createdBy || draft.lastEdited || "normal@gmail.com";
-    if (!recipient || !activeRevisionUsers.includes(recipient)) {
+    const to = activeStaff.find(
+      (entry) => entry.email === (revisionRecipient || activeRevisionUsers[0])
+    );
+    if (!to) {
       toast("Select an active user to send the revision request to.");
       return;
     }
-
-    const notificationId = `${draft.JobNo}-revision-${Date.now()}`;
-    const payload = {
-      ...draft,
-      sign: "false",
-      status: "revision_requested",
-      revisionComment: revisionComment.trim(),
-      revisionAssignedTo: recipient,
-      lastEdited: user ? user.email : "admin",
-      updatedAt: new Date().toISOString(),
-    };
-
-    if (!db) {
-      const nextDrafts = (getLocalDrafts() || []).map((entry) =>
-        entry.JobNo === draft.JobNo ? { ...entry, ...payload } : entry
-      );
-      setBlDrafts(saveLocalDrafts(nextDrafts));
-
-      const nextNotifications = JSON.parse(localStorage.getItem("blueDiamondLocalNotifications") || "[]");
-      const notificationPayload = {
-        id: notificationId,
-        userEmail: recipient,
-        title: "Changes requested",
-        message: `Admin has requested changes for job ${draft.JobNo}.`,
-        jobNo: draft.JobNo,
+    try {
+      // The B/L moves to the chosen person (so they can see and edit it), then they are told.
+      await requestRevision(draft._id, {
+        toUid: to.uid,
+        toEmail: to.email,
         comment: revisionComment.trim(),
-        type: "revision",
-        targetRoute: "/user",
-        read: false,
-        createdAt: new Date().toISOString(),
-        adminEmail: user ? user.email : "admin",
-      };
-      localStorage.setItem("blueDiamondLocalNotifications", JSON.stringify([notificationPayload, ...nextNotifications]));
+      });
+      await sendRevisionNotice({
+        job: draft,
+        to,
+        comment: revisionComment.trim(),
+        adminEmail: user.email,
+      });
       setShowRevisionModal(false);
       setRevisionDraft(null);
       setRevisionComment("");
       setRevisionRecipient("");
       toast(`Revision requested for ${draft.JobNo}`);
-      return;
+    } catch (error) {
+      toast("Could not request the revision: " + messageOf(error));
     }
-
-    await setDoc(doc(db, "bldraft", draft.JobNo), payload);
-    await setDoc(doc(db, "notifications", notificationId), {
-      id: notificationId,
-      userEmail: recipient,
-      title: "Changes requested",
-      message: `Admin has requested changes for job ${draft.JobNo}.`,
-      jobNo: draft.JobNo,
-      comment: revisionComment.trim(),
-      type: "revision",
-      targetRoute: "/user",
-      read: false,
-      createdAt: new Date().toISOString(),
-      adminEmail: user ? user.email : "admin",
-    });
-
-    setShowRevisionModal(false);
-    setRevisionDraft(null);
-    setRevisionComment("");
-    setRevisionRecipient("");
-    toast(`Revision requested for ${draft.JobNo}`);
   };
 
   const closeApprovalModal = () => {
@@ -595,50 +362,50 @@ const Admin = () => {
       toast("Email and password are required.");
       return;
     }
-
     try {
-      await createUser(newUserEmail, newUserPassword, newUserRole);
+      await inviteUser(user, { email: newUserEmail, role: newUserRole, password: newUserPassword });
+      toast(`User added. Give them the temporary password: ${newUserPassword}`);
       setNewUserEmail("");
-      setNewUserPassword("");
+      setNewUserPassword(generatePassword());
       setNewUserRole("user");
-      refreshUserList();
-      toast("User added successfully");
     } catch (error) {
       toast(error.message || "Unable to add user");
     }
   };
 
-  const handleUpdateUserPassword = async () => {
-    if (!selectedUserEmail || !newPassword.trim()) {
-      toast("Select a user and enter a new password.");
+  const handleSendReset = async () => {
+    if (!selectedUserEmail) {
+      toast("Select a user first.");
       return;
     }
-
     try {
-      await updateUser(selectedUserEmail, { password: newPassword });
+      await sendPasswordReset(selectedUserEmail);
       setSelectedUserEmail("");
-      setNewPassword("");
-      refreshUserList();
-      toast("Password updated successfully");
+      toast("Password reset e-mail sent");
     } catch (error) {
-      toast(error.message || "Unable to update password");
+      toast(error.message || "Unable to send the reset e-mail");
     }
   };
 
-  const handleRemoveUser = async (email) => {
+  const handleSetActive = async (entry, active) => {
     try {
-      await removeUser(email);
-      refreshUserList();
-      if (selectedUserEmail === email) {
-        setSelectedUserEmail("");
-      }
-      toast("User removed successfully");
+      await setActive(entry.uid, active);
+      toast(active ? "User activated" : "User deactivated. They no longer have access.");
     } catch (error) {
-      toast(error.message || "Unable to remove user");
+      toast(error.message || "Unable to update the user");
     }
   };
 
-  if (user && (user.role === "admin" || user.email === "admin@gmail.com")) {
+  const handleSetRole = async (entry, nextRole) => {
+    try {
+      await setRole(entry.uid, nextRole);
+      toast("Role updated");
+    } catch (error) {
+      toast(error.message || "Unable to update the role");
+    }
+  };
+
+  if (user && role === "admin") {
     return (
       <div className="pb-10">
         <ToastContainer
@@ -916,18 +683,19 @@ const Admin = () => {
                         placeholder="user@company.com"
                       />
                       <input
-                        type="password"
+                        type="text"
                         value={newUserPassword}
                         onChange={(e) => setNewUserPassword(e.target.value)}
-                        className="input-field"
-                        placeholder="Password"
+                        className="input-field font-mono"
+                        placeholder="Temporary password (min 8 characters)"
+                        aria-label="Temporary password"
                       />
                       <select
                         value={newUserRole}
                         onChange={(e) => setNewUserRole(e.target.value)}
                         className="input-field"
                       >
-                        <option value="user">User</option>
+                        <option value="user">Staff</option>
                         <option value="admin">Admin</option>
                       </select>
                       <button type="button" onClick={handleAddLocalUser} className="primary-button w-full">Add user</button>
@@ -935,7 +703,7 @@ const Admin = () => {
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <h4 className="text-lg font-bold text-slate-900">Reset password</h4>
+                    <h4 className="text-lg font-bold text-slate-900">Send password reset e-mail</h4>
                     <div className="mt-4 space-y-3">
                       <select
                         value={selectedUserEmail}
@@ -943,18 +711,11 @@ const Admin = () => {
                         className="input-field"
                       >
                         <option value="">Select user</option>
-                        {localUsers.map((entry) => (
-                          <option key={entry.email} value={entry.email}>{entry.email}</option>
+                        {people.map((entry) => (
+                          <option key={entry.uid} value={entry.email}>{entry.email}</option>
                         ))}
                       </select>
-                      <input
-                        type="password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="input-field"
-                        placeholder="New password"
-                      />
-                      <button type="button" onClick={handleUpdateUserPassword} className="secondary-button w-full">Update password</button>
+                      <button type="button" onClick={handleSendReset} className="secondary-button w-full">Send reset e-mail</button>
                     </div>
                   </div>
                 </div>
@@ -975,29 +736,57 @@ const Admin = () => {
                         <tr>
                           <th className="px-4 py-3">Email</th>
                           <th className="px-4 py-3">Role</th>
+                          <th className="px-4 py-3">Status</th>
                           <th className="px-4 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {localUsers.length ? (
-                          localUsers.map((entry) => (
-                            <tr key={entry.email} className="border-t border-slate-200 hover:bg-slate-50">
-                              <td className="px-4 py-3 font-medium text-slate-900">{entry.email}</td>
-                              <td className="px-4 py-3">{entry.role || "user"}</td>
-                              <td className="px-4 py-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveUser(entry.email)}
-                                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                                >
-                                  Remove
-                                </button>
-                              </td>
-                            </tr>
-                          ))
+                        {people.length ? (
+                          people.map((entry) => {
+                            const me = entry.uid === user.uid;
+                            return (
+                              <tr key={entry.uid} className="border-t border-slate-200 hover:bg-slate-50">
+                                <td className="px-4 py-3 font-medium text-slate-900">{entry.email}</td>
+                                <td className="px-4 py-3">
+                                  <select
+                                    aria-label={`Role for ${entry.email}`}
+                                    value={entry.role}
+                                    disabled={me}
+                                    onChange={(e) => handleSetRole(entry, e.target.value)}
+                                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm"
+                                  >
+                                    <option value="user">Staff</option>
+                                    <option value="admin">Admin</option>
+                                  </select>
+                                </td>
+                                <td className="px-4 py-3">{entry.active ? "Active" : "Deactivated"}</td>
+                                <td className="px-4 py-3 text-right">
+                                  {entry.active ? (
+                                    <button
+                                      type="button"
+                                      disabled={me}
+                                      title={me ? "You cannot deactivate yourself" : ""}
+                                      onClick={() => handleSetActive(entry, false)}
+                                      className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                                    >
+                                      Deactivate
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSetActive(entry, true)}
+                                      className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      Activate
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
                         ) : (
                           <tr>
-                            <td colSpan="3" className="px-4 py-8 text-center text-slate-500">No users configured</td>
+                            <td colSpan="4" className="px-4 py-8 text-center text-slate-500">No users configured</td>
                           </tr>
                         )}
                       </tbody>
@@ -1280,18 +1069,10 @@ const Admin = () => {
 
               <div className="p-6">
                 <div className="mb-5 flex flex-wrap gap-3">
-                  <button type="button" onClick={handleSaveAdjustment} className="primary-button">Save edits</button>
                   <button
                     type="button"
                     onClick={async () => {
-                      if (!db || !selectedApprovalJob.JobNo) return;
-                      await setDoc(doc(db, "bldraft", selectedApprovalJob.JobNo), {
-                        ...selectedApprovalJob,
-                        sign: "true",
-                        showSignature: selectedApprovalJob.showSignature !== undefined ? selectedApprovalJob.showSignature : true,
-                        showStamp: selectedApprovalJob.showStamp !== undefined ? selectedApprovalJob.showStamp : true,
-                      });
-                      toast("Job approved and signed successfully");
+                      await handleApproveJob(selectedApprovalJob);
                       closeApprovalModal();
                     }}
                     className="secondary-button"
