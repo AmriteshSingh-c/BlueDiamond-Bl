@@ -7,6 +7,7 @@ import { sendRevisionNotice } from "../../services/notifications";
 import { generatePassword, inviteUser, sendPasswordReset, setActive, setRole, subscribeUsers } from "../../services/users";
 import { messageOf } from "../../services/errors";
 import TemplateDesigner from "../Designer/TemplateDesigner";
+import SignatureManager from "../Signature/SignatureManager";
 import { JobPages, ScaledBox, sheetsOf } from "../PagePreview/PagePreview";
 import { useTemplates } from "../../hooks/useTemplates";
 import { useSignature } from "../../hooks/useSignature";
@@ -287,6 +288,7 @@ const Admin = () => {
             <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
               {[
                   { key: "document-setup", label: "Document setup" },
+                  { key: "signature", label: "Signature" },
                   { key: "approval-queue", label: "Approval queue" },
                   { key: "user-management", label: "User management" },
               ].map((item) => (
@@ -314,6 +316,8 @@ const Admin = () => {
 
           {activeAdminSection === "document-setup" ? (
             <TemplateDesigner />
+          ) : activeAdminSection === "signature" ? (
+            <SignatureManager />
           ) : activeAdminSection === "user-management" ? (
             <div className="space-y-6">
               <div className="panel">

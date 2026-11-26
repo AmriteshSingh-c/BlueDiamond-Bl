@@ -49,7 +49,7 @@ Permissions:
 - Read: any active person. Create/update/delete: admin only; no other keys than `name, pages, updatedBy, updatedAt`.
 
 ## secure/signature
-`{ dataUrl: string (<= 120000 chars), updatedBy, updatedAt }`. Read: any active person. Write: admin.
+`{ dataUrl: string (<= 120000 chars), updatedBy, updatedAt }`. Read: any active person. Write: admin. `dataUrl` is a transparent PNG the shape of the signature slot (160x85); the admin's size / position / rotation / paper-clean-up adjustments from the Admin > Signature tab are baked into the picture before saving (src/utils/signatureImage.js), so the print engine just draws it into the slot and no extra fields or rules are needed.
 
 ## Removed
 `user` (plain-text passwords), `appUsers`, `consignorProfiles` (shared suggestions) are deleted at the end of the migration, after the owner confirms.
