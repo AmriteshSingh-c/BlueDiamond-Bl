@@ -18,7 +18,7 @@ import {
   sheetValues,
   sheetsOf,
 } from "../../components/PagePreview/PagePreview";
-import { PAGE_H, PAGE_KEYS, PAGE_W, STANDARD_TEMPLATE, resolveTemplate } from "../../templates/standard";
+import { PAGE_H, PAGE_KEYS, PAGE_W, STANDARD_TEMPLATE, SIGN_PAD, paddedBox, resolveTemplate } from "../../templates/standard";
 import { FIELD_META } from "../../templates/fields";
 
 const std = STANDARD_TEMPLATE.pages;
@@ -164,8 +164,16 @@ describe("PrintPage: approval stamp and signature", () => {
     page({ signed: true });
     const st = stamps()[0];
     expect([px(st, "left"), px(st, "top"), px(st, "width"), px(st, "height")]).toEqual([std.bl.approval.x, std.bl.approval.y, std.bl.approval.w, std.bl.approval.h]);
+    // the signature picture covers its slot plus SIGN_PAD on every side, so it can overlap the stamp
     const sg = signatureImgs()[0];
-    expect([px(sg, "left"), px(sg, "top"), px(sg, "width"), px(sg, "height")]).toEqual([std.bl.signature.x, std.bl.signature.y, std.bl.signature.w, std.bl.signature.h]);
+    const pad = paddedBox(std.bl.signature);
+    expect([px(sg, "left"), px(sg, "top"), px(sg, "width"), px(sg, "height")]).toEqual([pad.x, pad.y, pad.w, pad.h]);
+    expect(pad).toEqual({
+      x: std.bl.signature.x - std.bl.signature.w * SIGN_PAD,
+      y: std.bl.signature.y - std.bl.signature.h * SIGN_PAD,
+      w: std.bl.signature.w * 2,
+      h: std.bl.signature.h * 2,
+    });
   });
 
   test("a page that has no approval / signature slot draws neither (nothing to place them in)", () => {
@@ -236,7 +244,7 @@ describe("JobPages: what a whole B/L prints", () => {
     render(<JobPages job={job({ sign: "true" })} template={t} signatureSrc={SIG} />);
     expect(stamps()).toHaveLength(2);
     expect(signatureImgs()).toHaveLength(2);
-    expect(px(signatureImgs()[0], "left")).toBe(std.bl.signature.x);
+    expect(px(signatureImgs()[0], "left")).toBe(paddedBox(std.bl.signature).x);
     expect(px(stamps()[1], "left")).toBe(std.attached.approval.x);
   });
 
@@ -615,5 +623,104 @@ describe("ScaledBox and PageOverlay (preview only)", () => {
     expect(onPick).toHaveBeenCalledWith("PortOfLoading");
     expect(container.querySelector('[data-overlay="Consignee"]').getAttribute("data-active")).toBe("true");
     expect(container.querySelector('[data-overlay="Consignor"]').getAttribute("data-active")).toBeNull();
+  });
+});
+
+// ======================================================================= the admin's stamp picture
+describe("PrintPage: the admin's stamp picture", () => {
+  const STAMP_IMG = "data:image/png;base64,STAMP";
+  const stampImgs = () => screen.queryAllByAltText("approval stamp");
+  const page = (props = {}) => render(<PrintPage page={std.bl} signatureSrc={SIG} stampSrc={STAMP_IMG} {...props} />);
+
+  test("a stamp picture replaces the built-in red Approved box", () => {
+    page({ signed: true });
+    expect(stampImgs()).toHaveLength(1);
+    expect(stampImgs()[0].getAttribute("src")).toBe(STAMP_IMG);
+    expect(stamps()).toHaveLength(0);
+  });
+
+  test("without a stamp picture the built-in Approved box prints", () => {
+    page({ signed: true, stampSrc: null });
+    expect(stampImgs()).toHaveLength(0);
+    expect(stamps()).toHaveLength(1);
+  });
+
+  test("the stamp picture covers the approval slot plus padding, like the signature, and multiplies over what is under it", () => {
+    page({ signed: true });
+    const st = stampImgs()[0];
+    const pad = paddedBox(std.bl.approval);
+    expect([px(st, "left"), px(st, "top"), px(st, "width"), px(st, "height")]).toEqual([pad.x, pad.y, pad.w, pad.h]);
+    expect(st.style.mixBlendMode).toBe("multiply");
+    expect(signatureImgs()[0].style.mixBlendMode).toBe("multiply");
+  });
+
+  test("the signature is drawn after (above) the stamp, and the two areas overlap on the standard layout", () => {
+    page({ signed: true });
+    const st = stampImgs()[0];
+    const sg = signatureImgs()[0];
+    expect(st.compareDocumentPosition(sg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const a = paddedBox(std.bl.approval);
+    const b = paddedBox(std.bl.signature);
+    const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    expect(overlap).toBe(true);
+  });
+
+  test("Hide stamp hides the picture; Hide sign hides only the signature", () => {
+    const { unmount } = page({ signed: true, showStamp: false });
+    expect(stampImgs()).toHaveLength(0);
+    expect(signatureImgs()).toHaveLength(1);
+    unmount();
+    page({ signed: true, showSignature: false });
+    expect(stampImgs()).toHaveLength(1);
+    expect(signatureImgs()).toHaveLength(0);
+  });
+
+  test("an unsigned B/L never shows the stamp picture", () => {
+    page({ signed: false });
+    expect(stampImgs()).toHaveLength(0);
+    expect(stamps()).toHaveLength(0);
+  });
+
+  test("a page without an approval slot cannot show the stamp picture", () => {
+    const { approval, ...bare } = std.bl; // eslint-disable-line no-unused-vars
+    render(<PrintPage page={bare} signed stampSrc={STAMP_IMG} signatureSrc={SIG} />);
+    expect(stampImgs()).toHaveLength(0);
+  });
+
+  test("JobPages: the stamp picture prints on the B/L page and on every attached sheet", () => {
+    render(<JobPages job={job({ sign: "true", attachedSheets: [{ id: 1, marks: "a", description: "b" }, { id: 2, marks: "c", description: "d" }] })} template={STANDARD_TEMPLATE} signatureSrc={SIG} stampSrc={STAMP_IMG} />);
+    expect(stampImgs()).toHaveLength(3);
+    expect(stamps()).toHaveLength(0);
+    expect(signatureImgs()).toHaveLength(3);
+  });
+
+  test("AttachedPages: every sheet gets the stamp picture; an unsigned one none", () => {
+    const j = { ...job(), attachedSheets: [{ id: 1, marks: "a", description: "b" }, { id: 2, marks: "c", description: "d" }] };
+    const { unmount } = render(<AttachedPages page={std.attached} job={j} signed signatureSrc={SIG} stampSrc={STAMP_IMG} scaled={false} />);
+    expect(stampImgs()).toHaveLength(2);
+    unmount();
+    render(<AttachedPages page={std.attached} job={j} signatureSrc={SIG} stampSrc={STAMP_IMG} scaled={false} />);
+    expect(stampImgs()).toHaveLength(0);
+  });
+});
+
+// ======================================================================= print style
+describe("the page style sent to the printer", () => {
+  const { PRINT_PAGE_STYLE } = require("../../utils/jobs");
+
+  test("A4 with no page margin and no body margin (a stray margin pushes the page onto a second sheet)", () => {
+    expect(PRINT_PAGE_STYLE).toMatch(/@page\s*{\s*size:\s*A4;\s*margin:\s*0;\s*}/);
+    expect(PRINT_PAGE_STYLE).toMatch(/html,\s*body\s*{\s*margin:\s*0/);
+  });
+
+  test("backgrounds and colours print exactly as shown (stamp tint, red stamp, blue ink)", () => {
+    expect(PRINT_PAGE_STYLE).toMatch(/-webkit-print-color-adjust:\s*exact/);
+    expect(PRINT_PAGE_STYLE).toMatch(/print-color-adjust:\s*exact/);
+  });
+
+  test("one A4 page is exactly as big as the preview page (so nothing spills onto a blank sheet)", () => {
+    // 21 cm x 29.7 cm at 96 dpi
+    expect(PAGE_W).toBeCloseTo((21 / 2.54) * 96, 0);
+    expect(PAGE_H).toBeCloseTo((29.7 / 2.54) * 96, 0);
   });
 });

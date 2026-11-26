@@ -5,8 +5,10 @@ import React, {
   useState,
 } from "react";
 import { FIELD_META } from "../../templates/fields";
-import { PAGE_H, PAGE_W } from "../../templates/standard";
+import { PAGE_H, PAGE_W, paddedBox } from "../../templates/standard";
 import { isSigned } from "../../utils/jobs";
+
+const boxStyle = (b) => ({ left: b.x, top: b.y, width: b.w, height: b.h });
 
 const BASE_FONT = 10;
 const MIN_FONT = 7;
@@ -81,6 +83,7 @@ export const PrintPage = React.forwardRef(
       showSignature = true,
       showStamp = true,
       signatureSrc = null,
+      stampSrc = null,
       pageNo = 1,
       pageTotal = 1,
       report,
@@ -142,7 +145,7 @@ export const PrintPage = React.forwardRef(
             {String(st.text).replace("{n}", pageNo).replace("{total}", pageTotal)}
           </div>
         ))}
-        {signed && showStamp && page.approval && (
+        {signed && showStamp && page.approval && !stampSrc && (
           <div
             className="absolute flex items-center justify-center font-black uppercase"
             style={{
@@ -161,20 +164,23 @@ export const PrintPage = React.forwardRef(
             Approved
           </div>
         )}
+        {/* The admin's own stamp picture replaces the built-in red "Approved" box. It and the
+            signature are drawn on areas a little bigger than their slots (see SIGN_PAD) so the
+            admin can overlap them; both multiply, so whichever is underneath shows through. */}
+        {signed && showStamp && page.approval && stampSrc && (
+          <img
+            src={stampSrc}
+            alt="approval stamp"
+            className="absolute"
+            style={{ ...boxStyle(paddedBox(page.approval)), objectFit: "contain", mixBlendMode: "multiply" }}
+          />
+        )}
         {signed && showSignature && signatureSrc && page.signature && (
           <img
             src={signatureSrc}
             alt="approval signature"
             className="absolute"
-            style={{
-              left: page.signature.x,
-              top: page.signature.y,
-              width: page.signature.w,
-              height: page.signature.h,
-              objectFit: "contain",
-              // the scan's white background must not hide the Approved stamp underneath
-              mixBlendMode: "multiply",
-            }}
+            style={{ ...boxStyle(paddedBox(page.signature)), objectFit: "contain", mixBlendMode: "multiply" }}
           />
         )}
       </div>
@@ -261,6 +267,7 @@ export const PageSurface = React.forwardRef(
       showSignature,
       showStamp,
       signatureSrc,
+      stampSrc,
       report,
       activeField,
       onPick,
@@ -280,6 +287,7 @@ export const PageSurface = React.forwardRef(
           showSignature={showSignature}
           showStamp={showStamp}
           signatureSrc={signatureSrc}
+          stampSrc={stampSrc}
           report={report}
         />
         <PageOverlay page={page} activeField={activeField} onPick={onPick} />
@@ -318,6 +326,7 @@ export const AttachedPages = React.forwardRef(
       showSignature,
       showStamp,
       signatureSrc,
+      stampSrc,
       report,
       activeField,
       activeSheet,
@@ -358,6 +367,7 @@ export const AttachedPages = React.forwardRef(
                 showSignature={showSignature}
                 showStamp={showStamp}
                 signatureSrc={signatureSrc}
+          stampSrc={stampSrc}
                 pageNo={i + 1}
                 pageTotal={list.length}
                 report={reportFor(i)}
@@ -387,7 +397,7 @@ export const AttachedPages = React.forwardRef(
 
 // Everything one B/L prints: the B/L page, then its attached sheets (admin preview and printing).
 export const JobPages = React.forwardRef(
-  ({ job, template, signatureSrc, hidden = false }, ref) => {
+  ({ job, template, signatureSrc, stampSrc, hidden = false }, ref) => {
     const signed = isSigned(job);
     const showSignature = job.showSignature !== false;
     const showStamp = job.showStamp !== false;
@@ -404,6 +414,7 @@ export const JobPages = React.forwardRef(
             showSignature={showSignature}
             showStamp={showStamp}
             signatureSrc={signatureSrc}
+          stampSrc={stampSrc}
           />
         </div>
         {sheets.map((sheet, i) => (
@@ -422,6 +433,7 @@ export const JobPages = React.forwardRef(
               showSignature={showSignature}
               showStamp={showStamp}
               signatureSrc={signatureSrc}
+          stampSrc={stampSrc}
               pageNo={i + 1}
               pageTotal={sheets.length}
             />

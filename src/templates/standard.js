@@ -14,6 +14,16 @@ export const PAGE_W = 793.7;
 export const PAGE_H = 1122.5;
 
 const SIGNATURE = { x: 552, y: 930, w: 160, h: 85 };
+// The admin's signature and stamp pictures are drawn on an area as big as their slot plus
+// this fraction on every side, so the two can be moved over each other (overlapped) and a
+// little outside their slot. Stored pictures are always made for this padded area.
+export const SIGN_PAD = 0.5;
+export const paddedBox = (b) => ({
+  x: b.x - b.w * SIGN_PAD,
+  y: b.y - b.h * SIGN_PAD,
+  w: b.w * (1 + 2 * SIGN_PAD),
+  h: b.h * (1 + 2 * SIGN_PAD),
+});
 // The red "Approved" stamp that the admin's approval prints (hidden by the "Hide stamp" toggle).
 const APPROVAL = { x: 604, y: 968, w: 150, h: 40 };
 

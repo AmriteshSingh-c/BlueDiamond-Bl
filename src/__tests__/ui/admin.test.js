@@ -1320,7 +1320,8 @@ describe("signature image", () => {
     state.data["bltemplates/wide"] = savedLayout({ Consignor: { x: 111, y: 222, w: 300, h: 40 } });
     printable({ sign: "true", templateId: "wide" });
     const sig = (await screen.findAllByAltText(SIG))[0];
-    expect(sig.style.left).toBe(`${STANDARD_TEMPLATE.pages.bl.signature.x}px`);
+    const sl = STANDARD_TEMPLATE.pages.bl.signature;
+    expect(sig.style.left).toBe(`${sl.x - sl.w * 0.5}px`); // the standard slot plus its padding
   });
 
   test("in the admin review modal a pending job has no signature or stamp even though a signature exists", async () => {

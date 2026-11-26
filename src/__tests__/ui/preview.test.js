@@ -498,6 +498,97 @@ describe("the Approved stamp and the signature", () => {
   });
 });
 
+// ========================================================= the admin's stamp picture in the editor
+describe("the admin's stamp picture and signature, together", () => {
+  const STAMP_IMG = "data:image/png;base64,STAMPPIC";
+  const approvedIn = (page) => within(page).queryAllByText("Approved");
+  const sigIn = (page) => page.querySelectorAll('img[alt="approval signature"]');
+  const stampIn = (page) => page.querySelectorAll('img[alt="approval stamp"]');
+  const signedJob = (jobNo, extra = {}) => seedJob(jobNo, { sign: "true", status: "approved", approvedBy: "boss@gmail.com", ...extra });
+  const open = async (jobNo) => {
+    await openEditor();
+    await expectToast(FETCHED, () => search(jobNo));
+  };
+
+  test("a stored stamp picture is shown instead of the built-in Approved box, next to the signature", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    state.data["secure/stamp"] = { dataUrl: STAMP_IMG };
+    signedJob("ST-1");
+    await open("ST-1");
+    await waitFor(() => expect(stampIn(blPage()).length).toBe(1));
+    expect(stampIn(blPage())[0].getAttribute("src")).toBe(STAMP_IMG);
+    expect(approvedIn(blPage()).length).toBe(0);
+    expect(sigIn(blPage()).length).toBe(1);
+    // the attached page too
+    expect(stampIn(attachedPage()).length).toBe(1);
+  });
+
+  test("without a stored stamp picture the built-in Approved box shows", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    signedJob("ST-2");
+    await open("ST-2");
+    await waitFor(() => expect(sigIn(blPage()).length).toBe(1));
+    expect(stampIn(blPage()).length).toBe(0);
+    expect(approvedIn(blPage()).length).toBe(1);
+  });
+
+  test("Hide stamp hides the stamp picture, Hide sign the signature; each independently", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    state.data["secure/stamp"] = { dataUrl: STAMP_IMG };
+    signedJob("ST-3");
+    await open("ST-3");
+    await waitFor(() => expect(stampIn(blPage()).length).toBe(1));
+    click(screen.getByRole("button", { name: "Hide stamp" }));
+    expect(stampIn(blPage()).length).toBe(0);
+    expect(approvedIn(blPage()).length).toBe(0); // hidden means hidden, not "fall back to the built-in one"
+    expect(sigIn(blPage()).length).toBe(1);
+    click(screen.getByRole("button", { name: "Show stamp" }));
+    click(screen.getByRole("button", { name: "Hide sign" }));
+    expect(sigIn(blPage()).length).toBe(0);
+    expect(stampIn(blPage()).length).toBe(1);
+  });
+
+  test("an unsaved or unapproved B/L shows neither picture", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    state.data["secure/stamp"] = { dataUrl: STAMP_IMG };
+    await openEditor();
+    expect(stampIn(blPage()).length).toBe(0);
+    expect(sigIn(blPage()).length).toBe(0);
+  });
+
+  test("the stamp picture appears when it arrives later, and goes back to the built-in one when removed", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    signedJob("ST-4");
+    await open("ST-4");
+    await waitFor(() => expect(approvedIn(blPage()).length).toBe(1));
+    await act(async () => {
+      state.data["secure/stamp"] = { dataUrl: STAMP_IMG };
+      fake.notify && fake.notify();
+    });
+    await waitFor(() => expect(stampIn(blPage()).length).toBe(1));
+    await act(async () => {
+      delete state.data["secure/stamp"];
+      fake.notify && fake.notify();
+    });
+    await waitFor(() => expect(approvedIn(blPage()).length).toBe(1));
+    expect(stampIn(blPage()).length).toBe(0);
+  });
+
+  test("printing sends the stamp picture and the signature (and no overlay) to the printer", async () => {
+    state.data["secure/signature"] = { dataUrl: SIGNATURE };
+    state.data["secure/stamp"] = { dataUrl: STAMP_IMG };
+    signedJob("ST-5");
+    await open("ST-5");
+    await waitFor(() => expect(stampIn(blPage()).length).toBe(1));
+    click(screen.getByRole("button", { name: "Print" }));
+    const el = global.__printed[0].element;
+    expect(el.querySelectorAll('img[alt="approval stamp"]').length).toBe(1);
+    expect(el.querySelectorAll('img[alt="approval signature"]').length).toBe(1);
+    expect(within(el).queryAllByText("Approved").length).toBe(0);
+    expect(el.querySelector("[data-overlay]")).toBeNull();
+  });
+});
+
 // ========================================================== stamp / hide buttons
 describe("the stamp buttons and Hide / Show", () => {
   const stampButton = (name) => screen.getByRole("button", { name });

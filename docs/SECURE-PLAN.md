@@ -44,7 +44,7 @@ src/services/
 | `users/{uid}/lanes/{laneId}` | that person only (not even the admin) | that person |
 | `users/{uid}/parties/{id}` | that person only | that person |
 | `systemSettings/billTemplate` | any active person | admin |
-| `secure/signature` | any active person | admin |
+| `secure/signature`, `secure/stamp` | any active person | admin (also delete) |
 | anything else | nobody | nobody |
 
 A person with no profile, or `active == false`, gets nothing at all. Rules are enforced on the server and tested live against the Firestore emulator (`npm run test:rules`).

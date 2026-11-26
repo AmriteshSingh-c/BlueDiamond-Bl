@@ -1,4 +1,4 @@
-import { DEFAULTS, SLOT, cleanBackground, clamp, encodeSignature, layoutFor, MAX_CHARS } from "../utils/signatureImage";
+import { DEFAULTS, PAD, SLOT, STAMP_SLOT, cleanBackground, clamp, encodeSignature, layoutFor, MAX_CHARS } from "../utils/signatureImage";
 
 describe("layoutFor (where the picture is drawn)", () => {
   const W = 480;
@@ -38,6 +38,17 @@ describe("layoutFor (where the picture is drawn)", () => {
 
   test("the slot is the standard B/L signature box", () => {
     expect(SLOT).toEqual(expect.objectContaining({ w: 160, h: 85 }));
+  });
+
+  test("on a padded canvas zoom 1 still fits the SLOT (not the whole canvas) and stays centred", () => {
+    // canvas = slot + 50% each side (2x); the slot is 240 x 127.5 of it
+    const l = layoutFor(480, 255, DEFAULTS, 480, 255, 240, 127.5);
+    expect(l.w).toBeCloseTo(240);
+    expect(l.h).toBeCloseTo(127.5);
+    expect(l.cx).toBe(240);
+    expect(l.cy).toBe(127.5);
+    // offsets are fractions of the slot, so 1 slot to the right lands on the slot's right edge
+    expect(layoutFor(480, 255, { dx: 0.5 }, 480, 255, 240, 127.5).cx).toBeCloseTo(240 + 120);
   });
 });
 
@@ -91,7 +102,7 @@ describe("helpers", () => {
       c.getContext = () => ({ save() {}, translate() {}, rotate() {}, drawImage() {}, restore() {}, getImageData() { return { data: new Uint8ClampedArray(4) }; }, putImageData() {} });
       c.toDataURL = () => {
         sizes.push(c.width);
-        return "x".repeat(c.width * 400); // bigger canvas => bigger string
+        return "x".repeat(c.width * 300); // bigger canvas => bigger string
       };
       return c;
     });
@@ -109,6 +120,30 @@ describe("helpers", () => {
       return { getContext: () => ({ save() {}, translate() {}, rotate() {}, drawImage() {}, restore() {} }), toDataURL: () => "x".repeat(MAX_CHARS + 1) };
     });
     expect(() => encodeSignature({ width: 10, height: 10 }, DEFAULTS)).toThrow(/too detailed/);
+    document.createElement.mockRestore();
+  });
+});
+
+describe("slots and padding", () => {
+  test("pictures are made for the slot plus 50% on every side, for the signature and the stamp", () => {
+    expect(PAD).toBe(0.5);
+    expect(STAMP_SLOT).toEqual(expect.objectContaining({ w: 150, h: 40 }));
+  });
+
+  test("renderSignature sizes the canvas to the padded slot (signature and stamp alike)", () => {
+    const made = [];
+    const orig = document.createElement.bind(document);
+    jest.spyOn(document, "createElement").mockImplementation((tag) => {
+      if (tag !== "canvas") return orig(tag);
+      const c = { width: 0, height: 0, getContext: () => ({ save() {}, translate() {}, rotate() {}, drawImage() {}, restore() {} }) };
+      made.push(c);
+      return c;
+    });
+    const { renderSignature } = require("../utils/signatureImage");
+    renderSignature({ width: 10, height: 10 }, DEFAULTS, 2);
+    renderSignature({ width: 10, height: 10 }, DEFAULTS, 2, STAMP_SLOT);
+    expect([made[0].width, made[0].height]).toEqual([640, 340]); // (160 x 85) x 2 px x 2
+    expect([made[1].width, made[1].height]).toEqual([600, 160]); // (150 x 40) x 2 px x 2
     document.createElement.mockRestore();
   });
 });

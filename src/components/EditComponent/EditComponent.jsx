@@ -6,6 +6,7 @@ import "react-toastify/dist/ReactToastify.css";
 import { AttachedPages, PageSurface, sheetsOf } from "../PagePreview/PagePreview";
 import { useTemplates } from "../../hooks/useTemplates";
 import { useSignature } from "../../hooks/useSignature";
+import { useStamp } from "../../hooks/useStamp";
 import {
   EMPTY_FORM,
   FIELDS,
@@ -98,6 +99,7 @@ export const EditComponent = ({ selectedJobNo }) => {
   const { user } = UserAuth();
   const { templates, get: getTemplate } = useTemplates();
   const signatureSrc = useSignature();
+  const stampSrc = useStamp();
   const [form, setForm] = useState(EMPTY_FORM);
   const [attachedSheets, setAttachedSheets] = useState([{ id: 1, marks: "", description: "" }]);
   const [typeText, setTypeText] = useState("");
@@ -702,6 +704,7 @@ export const EditComponent = ({ selectedJobNo }) => {
                   showSignature={showSignature}
                   showStamp={showStamp}
                   signatureSrc={signatureSrc}
+                  stampSrc={stampSrc}
                   report={reportBl}
                   activeField={tab === "bl" ? activeField : null}
                   onPick={pickFromPreview}
@@ -723,6 +726,7 @@ export const EditComponent = ({ selectedJobNo }) => {
                   showSignature={showSignature}
                   showStamp={showStamp}
                   signatureSrc={signatureSrc}
+                  stampSrc={stampSrc}
                   report={report}
                   activeField={tab === "attached" ? activeField : null}
                   activeSheet={activeSheet}

@@ -19,7 +19,7 @@
 //   bltemplates/{id}                print layouts designed by the admin: read by active people, written
 //                                   (create/edit/delete) by the admin only. A B/L stores the chosen
 //                                   layout id in its content field templateId.
-//   secure/signature                the admin's signature image: read by active people, written by the admin
+//   secure/signature, secure/stamp  the admin's signature and stamp pictures: read by active people, written / removed by the admin
 //
 // A person with no profile, or with active == false, gets nothing at all.
 // Everything not listed above is closed.
@@ -322,13 +322,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    match /secure/signature {
-      allow read: if active();
-      allow write: if isAdmin()
+    // The admin's signature and stamp pictures (transparent PNGs). Read: any active person.
+    match /secure/{pictureId} {
+      allow read: if active() && pictureId in ['signature', 'stamp'];
+      allow create, update: if isAdmin() && pictureId in ['signature', 'stamp']
         && request.resource.data.keys().hasOnly(['dataUrl', 'updatedBy', 'updatedAt'])
         && request.resource.data.get('updatedBy', null) == myEmail()
         && request.resource.data.dataUrl is string
         && request.resource.data.dataUrl.size() <= 120000;
+      allow delete: if isAdmin() && pictureId in ['signature', 'stamp'];
     }
 
     // Everything else is closed.

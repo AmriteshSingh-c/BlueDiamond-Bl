@@ -25,4 +25,8 @@ export const byJobNo = (a, b) =>
     sensitivity: "base",
   });
 
-export const PRINT_PAGE_STYLE = "@page { size: A4; margin: 0; }";
+// Applied inside react-to-print's hidden iframe: A4 with no margin, no body margin (a stray
+// 8px would push the page onto a second sheet) and backgrounds / colours printed as shown.
+export const PRINT_PAGE_STYLE =
+  "@page { size: A4; margin: 0; } html, body { margin: 0; padding: 0; } " +
+  "* { -webkit-print-color-adjust: exact; print-color-adjust: exact; }";

@@ -1,7 +1,7 @@
 /*
- * The admin's "Signature" tab: upload a new signature picture, fit it in the signature box on a
- * live preview of the B/L page (drag, size, up/down, rotate, paper clean-up) and save it into
- * secure/signature { dataUrl, updatedBy, updatedAt }. Canvas work needs a real browser, so
+ * The admin's "Sign & stamp" tab: upload a signature and a stamp picture, fit each on a live
+ * preview of the B/L page (drag, size, up/down, rotate, paper clean-up; they may overlap) and save
+ * them into secure/signature and secure/stamp { dataUrl, updatedBy, updatedAt }. Canvas work needs a real browser, so
  * loadSource / renderSignature / encodeSignature are faked; the maths itself is tested in
  * signatureImage.test.js.
  */
@@ -94,12 +94,12 @@ const open = async () => {
     </MemoryRouter>
   );
   await screen.findByRole("heading", { name: "B/L layouts" });
-  fireEvent.click(screen.getByRole("button", { name: "Signature" }));
-  await screen.findByRole("heading", { name: "Approval signature" });
+  fireEvent.click(screen.getByRole("button", { name: "Sign & stamp" }));
+  await screen.findByRole("heading", { name: "Approval signature and stamp" });
 };
 const file = (name = "sig.png", type = "image/png") => new File(["x"], name, { type });
 const upload = async (f = file()) => {
-  const input = screen.getByLabelText("Signature picture");
+  const input = screen.getByLabelText(/(Signature|Stamp) picture/);
   await act(async () => {
     fireEvent.change(input, { target: { files: [f] } });
   });
@@ -108,8 +108,13 @@ const sigImgs = () => Array.from(document.querySelectorAll('img[alt="approval si
 const slider = (id) => document.getElementById(`sig-${id}`);
 const lastOpts = () => mockRender.mock.calls[mockRender.mock.calls.length - 1][1];
 const STORED = { dataUrl: "data:image/png;base64,STORED", updatedBy: ADMIN };
+const STAMP = { dataUrl: "data:image/png;base64,STAMPED", updatedBy: ADMIN };
+const stampImgs = () => Array.from(document.querySelectorAll('img[alt="approval stamp"]'));
+const showStampTab = () => fireEvent.click(screen.getByRole("button", { name: /^Stamp/ }));
+const showSignatureTab = () => fireEvent.click(screen.getByRole("button", { name: /^Signature/ }));
+const slotArg = () => mockRender.mock.calls[mockRender.mock.calls.length - 1][3];
 
-describe("Signature tab", () => {
+describe("Signature (Sign & stamp tab)", () => {
   test("is one of the admin's tabs and starts empty", async () => {
     await open();
     expect(screen.getByText("No signature saved yet")).toBeTruthy();
@@ -132,7 +137,7 @@ describe("Signature tab", () => {
     state.data["secure/signature"] = STORED;
     await open();
     await upload();
-    expect(screen.getByText("Preview (not saved yet)")).toBeTruthy();
+    expect(screen.getByText("Signature preview (not saved yet)")).toBeTruthy();
     await waitFor(() => expect(sigImgs()[0].getAttribute("src")).toMatch(/PREVIEW/));
     ["zoom", "dx", "dy", "rotate", "clean"].forEach((k) => expect(slider(k)).toBeTruthy());
     expect(state.data["secure/signature"].dataUrl).toBe(STORED.dataUrl);
@@ -164,8 +169,8 @@ describe("Signature tab", () => {
     expect(lastOpts().dx).toBeCloseTo(0.25);
     expect(lastOpts().dy).toBeCloseTo(0.5);
     fireEvent.pointerMove(slot, { clientX: 100000, clientY: -100000, pointerId: 1 });
-    expect(lastOpts().dx).toBe(0.6);
-    expect(lastOpts().dy).toBe(-0.6);
+    expect(lastOpts().dx).toBe(1);
+    expect(lastOpts().dy).toBe(-1);
     fireEvent.pointerUp(slot, { pointerId: 1 });
     mockRender.mockClear();
     fireEvent.pointerMove(slot, { clientX: 0, clientY: 0, pointerId: 1 });
@@ -239,7 +244,7 @@ describe("Signature tab", () => {
   test("the file input is reset so the same file can be chosen again", async () => {
     await open();
     await upload();
-    expect(screen.getByLabelText("Signature picture").value).toBe("");
+    expect(screen.getByLabelText(/(Signature|Stamp) picture/).value).toBe("");
   });
 
   test("a rejected write (e.g. denied by the rules) shows the error and keeps the preview", async () => {
@@ -251,5 +256,198 @@ describe("Signature tab", () => {
     expect(state.data["secure/signature"]).toBeUndefined();
     expect(slider("zoom")).toBeTruthy();
     state.failWrites = false;
+  });
+});
+
+// ================================================================== stamp, and the two together
+describe("Stamp (Sign & stamp tab)", () => {
+  const { STAMP_SLOT } = require("../../utils/signatureImage");
+
+  test("with no stamp saved the built-in red Approved stamp is what prints", async () => {
+    await open();
+    showStampTab();
+    expect(screen.getByText("Using the built-in Approved stamp")).toBeTruthy();
+    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(stampImgs()).toHaveLength(0);
+    expect(screen.getByText("Upload stamp")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use the built-in Approved stamp" })).toBeNull();
+  });
+
+  test("a saved stamp picture replaces the built-in one on the page", async () => {
+    state.data["secure/stamp"] = STAMP;
+    await open();
+    showStampTab();
+    await waitFor(() => expect(stampImgs()).toHaveLength(1));
+    expect(stampImgs()[0].getAttribute("src")).toBe(STAMP.dataUrl);
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(screen.getByText("Current stamp")).toBeTruthy();
+    expect(screen.getByText("Upload a new stamp")).toBeTruthy();
+  });
+
+  test("uploading a stamp previews it, drawn for the STAMP slot, with its own sliders", async () => {
+    await open();
+    showStampTab();
+    await upload(file("seal.png"));
+    expect(screen.getByText("Stamp preview (not saved yet)")).toBeTruthy();
+    await waitFor(() => expect(stampImgs()[0].getAttribute("src")).toMatch(/PREVIEW/));
+    expect(screen.queryByText("Approved")).toBeNull();
+    expect(slotArg()).toEqual(STAMP_SLOT);
+    fireEvent.change(slider("zoom"), { target: { value: "0.8" } });
+    fireEvent.change(slider("rotate"), { target: { value: "-12" } });
+    expect(lastOpts()).toMatchObject({ zoom: 0.8, rotate: -12, clean: 40 });
+    expect(slotArg()).toEqual(STAMP_SLOT);
+  });
+
+  test("Save stamp writes secure/stamp as the admin and leaves the signature alone", async () => {
+    state.data["secure/signature"] = STORED;
+    await open();
+    showStampTab();
+    await upload(file("seal.png"));
+    fireEvent.click(screen.getByRole("button", { name: "Save stamp" }));
+    await waitFor(() => expect(state.data["secure/stamp"]).toBeTruthy());
+    expect(state.data["secure/stamp"].dataUrl).toBe("data:image/png;base64,FINAL");
+    expect(state.data["secure/stamp"].updatedBy).toBe(ADMIN);
+    expect(Object.keys(state.data["secure/stamp"]).sort()).toEqual(["dataUrl", "updatedAt", "updatedBy"]);
+    expect(mockEncode.mock.calls[0][2]).toEqual(STAMP_SLOT);
+    expect(state.data["secure/signature"].dataUrl).toBe(STORED.dataUrl);
+    await waitFor(() => expect(screen.getByText("Current stamp")).toBeTruthy());
+  });
+
+  test("the signature and the stamp can be edited together: both previews are on the page at once (overlap)", async () => {
+    await open();
+    await upload(file("sig.png"));
+    showStampTab();
+    await upload(file("seal.png"));
+    await waitFor(() => expect(sigImgs()).toHaveLength(1));
+    expect(sigImgs()[0].getAttribute("src")).toMatch(/PREVIEW/);
+    expect(stampImgs()[0].getAttribute("src")).toMatch(/PREVIEW/);
+    // each keeps its own adjustments
+    fireEvent.change(slider("dx"), { target: { value: "0.3" } });
+    expect(lastOpts().dx).toBe(0.3);
+    showSignatureTab();
+    expect(slider("dx").value).toBe("0");
+    fireEvent.change(slider("zoom"), { target: { value: "1.4" } });
+    showStampTab();
+    expect(slider("dx").value).toBe("0.3");
+    expect(slider("zoom").value).toBe("1");
+    // the tabs mark which one has an unsaved picture
+    expect(screen.getByRole("button", { name: /^Signature/ }).textContent).toMatch(/•/);
+    expect(screen.getByRole("button", { name: /^Stamp/ }).textContent).toMatch(/•/);
+  });
+
+  test("the stamp can be dragged over the signature; only the picture being adjusted moves", async () => {
+    await open();
+    await upload(file("sig.png"));
+    showStampTab();
+    await upload(file("seal.png"));
+    const slot = screen.getByTestId("stamp-slot");
+    fireEvent.pointerDown(slot, { clientX: 50, clientY: 50, pointerId: 1 });
+    fireEvent.pointerMove(slot, { clientX: 50 - STAMP_SLOT.w * 1.6 * 0.5, clientY: 50 - STAMP_SLOT.h * 1.6 * 0.5, pointerId: 1 });
+    expect(lastOpts().dx).toBeCloseTo(-0.5);
+    expect(lastOpts().dy).toBeCloseTo(-0.5);
+    expect(slotArg()).toEqual(STAMP_SLOT);
+    fireEvent.pointerUp(slot, { pointerId: 1 });
+    // the signature's drag area is inert while the stamp is selected
+    mockRender.mockClear();
+    const sigSlot = screen.getByTestId("signature-slot");
+    fireEvent.pointerDown(sigSlot, { clientX: 1, clientY: 1, pointerId: 1 });
+    fireEvent.pointerMove(sigSlot, { clientX: 99, clientY: 99, pointerId: 1 });
+    expect(mockRender).not.toHaveBeenCalled();
+    showSignatureTab();
+    expect(slider("dx").value).toBe("0");
+  });
+
+  test("Cancel on the stamp keeps an unsaved signature draft", async () => {
+    await open();
+    await upload(file("sig.png"));
+    showStampTab();
+    await upload(file("seal.png"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(stampImgs()).toHaveLength(0);
+    showSignatureTab();
+    expect(slider("zoom")).toBeTruthy();
+  });
+
+  test("a stamp that cannot be stored is reported on the stamp, nothing written", async () => {
+    mockEncode = jest.fn(() => {
+      throw new Error("This signature is too detailed to store. Use a cleaner, simpler picture.");
+    });
+    await open();
+    showStampTab();
+    await upload(file("seal.png"));
+    fireEvent.click(screen.getByRole("button", { name: "Save stamp" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/too detailed/);
+    expect(state.data["secure/stamp"]).toBeUndefined();
+    showSignatureTab();
+    expect(screen.queryAllByRole("alert").filter((el) => !el.closest(".Toastify"))).toHaveLength(0); // the error belongs to the stamp tab
+  });
+
+  test("a rejected stamp write shows the error and keeps the preview", async () => {
+    await open();
+    showStampTab();
+    await upload(file("seal.png"));
+    state.failWrites = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save stamp" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/insufficient permissions/i);
+    expect(slider("zoom")).toBeTruthy();
+    state.failWrites = false;
+  });
+
+  describe("removing a saved picture", () => {
+    test("Use the built-in Approved stamp deletes secure/stamp after a confirmation", async () => {
+      state.data["secure/stamp"] = STAMP;
+      jest.spyOn(window, "confirm").mockReturnValue(true);
+      await open();
+      showStampTab();
+      fireEvent.click(await screen.findByRole("button", { name: "Use the built-in Approved stamp" }));
+      await waitFor(() => expect(state.data["secure/stamp"]).toBeUndefined());
+      await waitFor(() => expect(screen.getByText("Approved")).toBeTruthy());
+      expect(stampImgs()).toHaveLength(0);
+      expect(window.confirm).toHaveBeenCalled();
+    });
+
+    test("declining the confirmation removes nothing", async () => {
+      state.data["secure/stamp"] = STAMP;
+      jest.spyOn(window, "confirm").mockReturnValue(false);
+      await open();
+      showStampTab();
+      fireEvent.click(await screen.findByRole("button", { name: "Use the built-in Approved stamp" }));
+      expect(state.data["secure/stamp"]).toEqual(expect.objectContaining({ dataUrl: STAMP.dataUrl }));
+    });
+
+    test("Remove saved signature deletes secure/signature (and not the stamp)", async () => {
+      state.data["secure/signature"] = STORED;
+      state.data["secure/stamp"] = STAMP;
+      jest.spyOn(window, "confirm").mockReturnValue(true);
+      await open();
+      fireEvent.click(await screen.findByRole("button", { name: "Remove saved signature" }));
+      await waitFor(() => expect(state.data["secure/signature"]).toBeUndefined());
+      expect(state.data["secure/stamp"]).toBeTruthy();
+      await waitFor(() => expect(sigImgs()).toHaveLength(0));
+    });
+
+    test("there is nothing to remove while a new picture is being edited, or when none is saved", async () => {
+      state.data["secure/signature"] = STORED;
+      await open();
+      expect(await screen.findByRole("button", { name: "Remove saved signature" })).toBeTruthy();
+      await upload();
+      expect(screen.queryByRole("button", { name: "Remove saved signature" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      showStampTab();
+      expect(screen.queryByRole("button", { name: "Use the built-in Approved stamp" })).toBeNull();
+    });
+
+    test("a rejected delete shows the error and the picture stays", async () => {
+      state.data["secure/stamp"] = STAMP;
+      jest.spyOn(window, "confirm").mockReturnValue(true);
+      await open();
+      showStampTab();
+      const remove = await screen.findByRole("button", { name: "Use the built-in Approved stamp" });
+      state.failWrites = true;
+      fireEvent.click(remove);
+      expect((await screen.findByRole("alert")).textContent).toMatch(/insufficient permissions/i);
+      expect(state.data["secure/stamp"]).toBeTruthy();
+      state.failWrites = false;
+    });
   });
 });

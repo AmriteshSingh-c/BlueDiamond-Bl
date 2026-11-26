@@ -48,8 +48,12 @@ Permissions:
 `{ name (string, 1..80 chars), pages: { bl: { image?, fields, stamp?, signature?, statics? }, attached: { ... } }, updatedBy (admin's own e-mail), updatedAt }`. `image` is a JPEG data-URL scan (up to two per layout), so the document size is bounded only by Firestore's 1 MiB limit; the rules check that `pages` is a map but cannot inspect its contents. A B/L refers to a layout through its `templateId`. Replaces the former single `systemSettings/billTemplate` (removed).
 - Read: any active person. Create/update/delete: admin only; no other keys than `name, pages, updatedBy, updatedAt`.
 
-## secure/signature
-`{ dataUrl: string (<= 120000 chars), updatedBy, updatedAt }`. Read: any active person. Write: admin. `dataUrl` is a transparent PNG the shape of the signature slot (160x85); the admin's size / position / rotation / paper-clean-up adjustments from the Admin > Signature tab are baked into the picture before saving (src/utils/signatureImage.js), so the print engine just draws it into the slot and no extra fields or rules are needed.
+## secure/signature and secure/stamp
+`{ dataUrl: string (<= 120000 chars), updatedBy, updatedAt }` each. Read: any active person. Create / update / delete: admin only (only these two ids exist under `secure`).
+- Both are transparent images made for an area as big as their slot plus 50% on every side (`SIGN_PAD` in src/templates/standard.js): the signature slot is 160x85 and the approval (stamp) slot 150x40 on the standard layout. The extra margin lets the admin move the stamp over the signature (overlap) and slightly outside the printed boxes. The picture is drawn with `mix-blend-mode: multiply`, so where it has no ink the page (or the other picture) shows through; the signature is drawn above the stamp.
+- The admin's size / position / rotation / paper-clean-up adjustments (Admin > Sign & stamp) are baked into the picture before saving (src/utils/signatureImage.js), so the print engine just draws it and no extra fields are needed.
+- No `secure/stamp` document = the built-in red "Approved" box prints. Staff can still hide either one per B/L (`showSignature`, `showStamp`).
+- `scripts/ops/upload-signature.js` wraps the existing scan in an SVG of the padded size so the old signature fits this convention.
 
 ## Removed
 `user` (plain-text passwords), `appUsers`, `consignorProfiles` (shared suggestions) are deleted at the end of the migration, after the owner confirms.

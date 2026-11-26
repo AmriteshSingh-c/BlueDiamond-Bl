@@ -22,6 +22,7 @@ Do it when nobody is working (about 10 minutes).
    `node scripts/migrate/run.js --live --project bluediamond-21728 --yes-i-have-approval`
 2. **Store the signature image privately:**
    `node scripts/ops/upload-signature.js --yes-i-have-approval`
+   (Afterwards the admin can replace the signature, and upload an own stamp picture, on the **Sign & stamp** tab. Until then the built-in red Approved stamp prints.)
 3. **Push the code** to the branch Netlify builds: `git push origin secure/netlify:netlify-deploy`
    (nothing changes for users until you press Deploy in Netlify).
 4. **Deploy the rules** (the old app stops working from this moment):

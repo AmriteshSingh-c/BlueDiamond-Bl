@@ -2,24 +2,29 @@
 // in secure/signature. The admin's adjustments (size, position, rotation, background
 // clean-up) are baked into the picture, so the printed page only has to draw the image
 // into the signature slot and nothing in the database or the rules has to change.
-import { STANDARD_TEMPLATE } from "../templates/standard";
+import { SIGN_PAD, STANDARD_TEMPLATE } from "../templates/standard";
 
 export const SLOT = STANDARD_TEMPLATE.pages.bl.signature; // { x, y, w, h } in page pixels
+export const STAMP_SLOT = STANDARD_TEMPLATE.pages.bl.approval;
+// A picture is made for its slot plus SIGN_PAD on every side (see templates/standard.js), so the
+// signature and the stamp can be moved over each other.
+export const PAD = SIGN_PAD;
 export const MAX_CHARS = 120000; // limit enforced by firestore.rules on secure/signature
 export const DEFAULTS = { zoom: 1, dx: 0, dy: 0, rotate: 0, clean: 0 };
 
 export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 // Where and how large the picture is drawn on an out-width x out-height canvas.
-// zoom 1 = the whole picture just fits the slot; dx / dy are fractions of the slot
-// (0.5 moves it half a slot to the right / down); rotate is in degrees.
-export function layoutFor(natW, natH, opts, outW, outH) {
+// zoom 1 = the whole picture just fits the slot (fitW x fitH, centred on the canvas; the
+// canvas itself is bigger than the slot); dx / dy are fractions of the slot (0.5 moves it half
+// a slot to the right / down); rotate is in degrees.
+export function layoutFor(natW, natH, opts, outW, outH, fitW = outW, fitH = outH) {
   const o = { ...DEFAULTS, ...opts };
-  const fit = Math.min(outW / natW, outH / natH);
+  const fit = Math.min(fitW / natW, fitH / natH);
   const scale = fit * clamp(o.zoom, 0.05, 6);
   return {
-    cx: outW / 2 + clamp(o.dx, -1, 1) * outW,
-    cy: outH / 2 + clamp(o.dy, -1, 1) * outH,
+    cx: outW / 2 + clamp(o.dx, -1, 1) * fitW,
+    cy: outH / 2 + clamp(o.dy, -1, 1) * fitH,
     w: natW * scale,
     h: natH * scale,
     angle: (clamp(o.rotate, -180, 180) * Math.PI) / 180,
@@ -73,14 +78,16 @@ export async function loadSource(file, maxSide = 1400) {
   }
 }
 
-// Draws the adjusted signature on a transparent canvas the shape of the slot.
+// Draws the adjusted picture on a transparent canvas: the slot plus its padding on every side.
 // `source` is anything drawImage accepts that has width / height (a canvas or image).
-export function renderSignature(source, opts, pxPerUnit = 3) {
-  const outW = Math.round(SLOT.w * pxPerUnit);
-  const outH = Math.round(SLOT.h * pxPerUnit);
+export function renderSignature(source, opts, pxPerUnit = 3, slot = SLOT) {
+  const fitW = slot.w * pxPerUnit;
+  const fitH = slot.h * pxPerUnit;
+  const outW = Math.round(fitW * (1 + 2 * PAD));
+  const outH = Math.round(fitH * (1 + 2 * PAD));
   const natW = source.naturalWidth || source.width;
   const natH = source.naturalHeight || source.height;
-  const L = layoutFor(natW, natH, opts, outW, outH);
+  const L = layoutFor(natW, natH, opts, outW, outH, fitW, fitH);
   const canvas = document.createElement("canvas");
   canvas.width = outW;
   canvas.height = outH;
@@ -99,11 +106,11 @@ export function renderSignature(source, opts, pxPerUnit = 3) {
   return canvas;
 }
 
-// The PNG data URL to store; steps the resolution down until it fits the 120000-char limit.
-export function encodeSignature(source, opts) {
+// The PNG data URL to store (works for the stamp too: pass its slot); steps the resolution down until it fits the 120000-char limit.
+export function encodeSignature(source, opts, slot = SLOT) {
   for (const px of [3, 2.5, 2, 1.5, 1]) {
-    const url = renderSignature(source, opts, px).toDataURL("image/png");
+    const url = renderSignature(source, opts, px, slot).toDataURL("image/png");
     if (url.length <= MAX_CHARS) return url;
   }
-  throw new Error("This signature is too detailed to store. Use a cleaner, simpler picture.");
+  throw new Error("This picture is too detailed to store. Use a cleaner, simpler one.");
 }

@@ -873,6 +873,7 @@ test("any path that is not listed is closed to everybody (admin, staff, stranger
 test("f) print layouts and signature image: staff/stranger/deactivated/anon never write; admin limited in shape", async () => {
   await seed((x) => x.collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: "a", updatedAt: "x" }));
   await seed((x) => x.collection("secure").doc("signature").set({ dataUrl: "data:x", updatedBy: "a", updatedAt: "x" }));
+  await seed((x) => x.collection("secure").doc("stamp").set({ dataUrl: "data:x", updatedBy: "a", updatedAt: "x" }));
   const tpl = { name: "Layout", pages: { bl: { fields: {} } }, updatedBy: ADMIN.email, updatedAt: T };
   const sig = { dataUrl: "data:i", updatedBy: ADMIN.email, updatedAt: T };
   const L = (p, id = "t1") => p.collection("bltemplates").doc(id);
@@ -887,6 +888,9 @@ test("f) print layouts and signature image: staff/stranger/deactivated/anon neve
     cases[n + " overwrite signature"] = () => p.collection("secure").doc("signature").set(sig);
     cases[n + " update signature"] = () => p.collection("secure").doc("signature").update({ dataUrl: "data:evil" });
     cases[n + " delete signature"] = () => p.collection("secure").doc("signature").delete();
+    cases[n + " overwrite stamp"] = () => p.collection("secure").doc("stamp").set(sig);
+    cases[n + " update stamp"] = () => p.collection("secure").doc("stamp").update({ dataUrl: "data:evil" });
+    cases[n + " delete stamp"] = () => p.collection("secure").doc("stamp").delete();
   }
   const A = db(ADMIN);
   Object.assign(cases, {
@@ -909,7 +913,16 @@ test("f) print layouts and signature image: staff/stranger/deactivated/anon neve
     "admin signature dataUrl number": () => A.collection("secure").doc("signature").set({ ...sig, dataUrl: 1 }),
     "admin signature dataUrl missing": () => A.collection("secure").doc("signature").set({ updatedBy: "a" }),
     "admin signature extra key": () => A.collection("secure").doc("signature").set({ ...sig, extra: 1 }),
-    "admin signature delete": () => A.collection("secure").doc("signature").delete(),
+    "admin stamp 120001": () => A.collection("secure").doc("stamp").set({ ...sig, dataUrl: "x".repeat(120001) }),
+    "admin stamp dataUrl number": () => A.collection("secure").doc("stamp").set({ ...sig, dataUrl: 1 }),
+    "admin stamp dataUrl missing": () => A.collection("secure").doc("stamp").set({ updatedBy: "a" }),
+    "admin stamp extra key": () => A.collection("secure").doc("stamp").set({ ...sig, extra: 1 }),
+    "admin stamp forged updatedBy": () => A.collection("secure").doc("stamp").set({ ...sig, updatedBy: ADMIN2.email }),
+    "stranger read stamp": () => db(NOBODY).collection("secure").doc("stamp").get(),
+    "deactivated read stamp": () => db(GONE).collection("secure").doc("stamp").get(),
+    "anon read stamp": () => anon().collection("secure").doc("stamp").get(),
+    "admin writes an unlisted secure document": () => A.collection("secure").doc("other").set(sig),
+    "staff reads an unlisted secure document": () => db(ANNA).collection("secure").doc("other").get(),
   });
   await allRefused(cases);
   await allAllowed({
@@ -917,6 +930,10 @@ test("f) print layouts and signature image: staff/stranger/deactivated/anon neve
     "admin updates layout": () => L(A).update({ name: "Renamed", updatedAt: T }),
     "admin deletes layout": () => L(A).delete(),
     "admin writes signature": () => A.collection("secure").doc("signature").set(sig),
+    "admin writes stamp": () => A.collection("secure").doc("stamp").set(sig),
+    "staff reads stamp": () => db(ANNA).collection("secure").doc("stamp").get(),
+    "admin deletes the stamp (back to the built-in one)": () => A.collection("secure").doc("stamp").delete(),
+    "admin deletes the signature": () => A.collection("secure").doc("signature").delete(),
     "staff reads layout": () => L(db(ANNA)).get(),
     "staff lists layouts": () => db(ANNA).collection("bltemplates").get(),
   });

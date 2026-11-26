@@ -11,6 +11,7 @@ import SignatureManager from "../Signature/SignatureManager";
 import { JobPages, ScaledBox, sheetsOf } from "../PagePreview/PagePreview";
 import { useTemplates } from "../../hooks/useTemplates";
 import { useSignature } from "../../hooks/useSignature";
+import { useStamp } from "../../hooks/useStamp";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import AdminList from "../AdminList";
@@ -40,6 +41,7 @@ const Admin = () => {
 
   const { get: getTemplate } = useTemplates();
   const signatureSrc = useSignature();
+  const stampSrc = useStamp();
 
   // Admin-only listeners: never started for anybody else (or while the profile is loading).
   useEffect(() => {
@@ -288,7 +290,7 @@ const Admin = () => {
             <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
               {[
                   { key: "document-setup", label: "Document setup" },
-                  { key: "signature", label: "Signature" },
+                  { key: "signature", label: "Sign & stamp" },
                   { key: "approval-queue", label: "Approval queue" },
                   { key: "user-management", label: "User management" },
               ].map((item) => (
@@ -761,6 +763,7 @@ const Admin = () => {
                           job={selectedApprovalJob}
                           template={getTemplate(selectedApprovalJob.templateId)}
                           signatureSrc={signatureSrc}
+                          stampSrc={stampSrc}
                         />
                       </ScaledBox>
                     </div>

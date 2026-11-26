@@ -714,6 +714,23 @@ test("signature image: everyone active reads, only the admin writes, size limite
   await assertFails(db(ADMIN).collection("secure").doc("signature").set({ ...sig, evil: 1 }));
 });
 
+test("stamp image: same rules as the signature; the admin can also remove either one", async () => {
+  const pic = { dataUrl: "data:image/png;base64,AAAA", updatedBy: "admin@gmail.com", updatedAt: "x" };
+  const st = (d) => d.collection("secure").doc("stamp");
+  await assertSucceeds(st(db(ADMIN)).set(pic));
+  await assertSucceeds(st(db(ANNA)).get());
+  await assertFails(st(anon()).get());
+  await assertFails(st(db(ANNA)).set(pic));
+  await assertFails(st(db(ANNA)).delete());
+  await assertFails(st(db(ADMIN)).set({ ...pic, dataUrl: "x".repeat(130000) }));
+  await assertFails(st(db(ADMIN)).set({ ...pic, evil: 1 }));
+  await assertSucceeds(st(db(ADMIN)).delete());
+  await assertSucceeds(db(ADMIN).collection("secure").doc("signature").set(pic));
+  await assertFails(db(ANNA).collection("secure").doc("signature").delete());
+  await assertSucceeds(db(ADMIN).collection("secure").doc("signature").delete());
+  await assertFails(db(ADMIN).collection("secure").doc("other").set(pic));
+});
+
 test("any other path is closed", async () => {
   await assertFails(db(ADMIN).collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {}, updatedBy: ADMIN.email, updatedAt: "x" })); // replaced by bltemplates
   await assertFails(db(ADMIN).collection("systemSettings").doc("billTemplate").get());
