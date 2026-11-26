@@ -11,7 +11,7 @@ deleted), then the rules and the new app go live **together, within a few minute
 Do it when nobody is working (about 10 minutes).
 
 ## Before the cut-over (no effect on the live app)
-1. Everything green: `npm test`, `npm run test:rules`, `node --test scripts/migrate`, `CI=true npm run build`.
+1. Everything green: `npm test` (285), `npm run test:rules` (105), `node --test scripts/migrate` (20), `CI=true npm run build`.
 2. Fresh backup (read-only): `node scripts/ops/backup-live.js`
    and the sign-in list: `npx firebase auth:export backups/<date>/auth-users-raw.json --project bluediamond-21728`
    (keep only uid, e-mail, disabled; the raw file contains password hashes, delete it afterwards).

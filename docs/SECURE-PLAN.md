@@ -1,6 +1,6 @@
 # Securing and modularising the live app (branch `secure/netlify`)
 
-Status: **plan only. Nothing in the Firebase project has been changed.**
+Status: **built and tested on the local emulators. Nothing in the live Firebase project or Netlify has been changed.**
 Project: `bluediamond-21728`, free **Spark** plan (no billing account linked, so nothing can be charged).
 Everything below uses only Firestore and e-mail/password sign-in, which are free on Spark. No Cloud Functions, no Storage, no paid add-ons.
 
@@ -63,7 +63,7 @@ Admin: the approval queue is a query for unsigned jobs; "search" is a prefix que
 1. Local backup (done: `backups/`, git-ignored, passwords left out).
 2. Rehearse on the emulator with a copy of the backup.
 3. Create `users/{uid}` profiles for the 8 existing accounts (roles taken from the current app: `admin@gmail.com` admin, everyone else staff; `normal@gmail.com` is disabled in Auth and stays inactive).
-4. Rewrite each `bldraft` document to `{ownerUid}__{jobId}`: owner = the account matching `lastEdited` (unmatched ones stay admin-only), `sign` normalised to `"true"`/`"false"`, add `jobKey`, `ownerEmail`. Old documents are kept until you confirm the new ones look right.
+4. Rewrite each `bldraft` document to `{ownerUid}__{jobId}`: owner = the account matching `lastEdited` (unmatched ones, i.e. `0502` and `0521` last edited by the deactivated `normal@gmail.com`, stay admin-only), `sign` normalised to `"true"`/`"false"`, add `jobKey`, `ownerEmail`. Five Job Nos that clash after trimming stray spaces keep every document: the newest keeps the Job No and the others get ` (2)` added (`0627 (2)`, `0633 (2)`, `0365 A (2)`, `0367 A (2)`, `0375 (2)`). Old documents are kept until you confirm the new ones look right.
 5. Rebuild each person's suggestion history from their own B/Ls; drop the shared `consignorProfiles`.
 6. Move the signature image into `secure/signature`.
 7. Deploy the new rules (the previous open rules are saved so they can be restored in seconds).
@@ -77,3 +77,27 @@ Admin: the approval queue is a query for unsigned jobs; "search" is a prefix que
 - **Password reset** sends a real reset e-mail. The live "Update password" box only changed a local hash, not the real password.
 - Plain-text passwords in `localStorage`, hard-coded hashes and the offline login mode are removed.
 - The print-template image stays in Firestore (admin only); the signature image moves out of the public website files.
+
+## Test results (2026-11-26, local emulators)
+
+| Suite | Tests |
+| --- | --- |
+| UI + data layer (`npm test`): sign-in, staff, admin, services | 285 |
+| Firestore rules on the real emulator (`npm run test:rules`), incl. 61 attack tests | 105 |
+| Migration unit tests (`node --test scripts/migrate`) | 20 |
+| Migration rehearsal on the real backup (`node scripts/migrate/rehearse.js`) | 21 checks |
+| Real app against the emulators with the migrated data (manual, both roles) | all flows OK |
+
+Bugs the tests found and that are fixed: 9 on the admin screen, 5 on the staff screen, 6 rule gaps found by the attack tests
+(forged approvals, identity e-mail taken from the token, edits to an approved B/L, signature take-over by a second admin,
+whitespace Job No, document id not tied to the Job No, missing size caps, notification address checks).
+
+## Known limits (accepted, free plan)
+- Any admin can deactivate or demote another admin, including the last one (keep a second admin account as a safety net).
+- Admins can still change the approval / revision / owner fields of a signed B/L (needed to revoke or send back).
+- Every active staff member can load the signature image (it is private from the public, not from staff).
+- Values nested inside a staff member's private suggestion history are not size-checked (only their own 1 MiB limit applies).
+- `attachedSheets` items are not inspected by the rules (bounded by the 1 MiB document limit).
+- A temporary password works until the person changes it; the app forces the change, the rules do not.
+- A staff account can create unlimited B/Ls (it could use up the free-plan quota); a deactivated account cannot.
+- No hard delete of people (needs Cloud Functions, not available on the free plan): deactivate instead.

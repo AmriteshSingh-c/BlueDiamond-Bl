@@ -349,8 +349,8 @@ test("staff cannot forge approvedBy/approvedAt on a B/L the admin approved, nor 
   await assertFails(ref.update({ approvedBy: ANNA.email, lastEdited: ANNA.email }));
   await assertFails(ref.update({ approvedAt: "2030-01-01T00:00:00Z", lastEdited: ANNA.email }));
   await assertFails(ref.set(job(ANNA, "J1", { status: "approved" }))); // set() without the approval fields would erase them
-  // re-writing the full document with the approval fields untouched is fine
-  await assertSucceeds(ref.set(job(ANNA, "J1", { status: "approved", approvedBy: ADMIN.email, approvedAt: "2026-11-01T00:00:00Z", Consignor: "EDITED" })));
+  // and the content of an approved B/L cannot be changed behind the admin's back either
+  await assertFails(ref.set(job(ANNA, "J1", { status: "approved", approvedBy: ADMIN.email, approvedAt: "2026-11-01T00:00:00Z", Consignor: "EDITED" })));
 });
 
 test("staff may set status only to pending", async () => {

@@ -30,10 +30,15 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function uid()      { return request.auth.uid; }
     function profilePath(id) { return /databases/$(database)/documents/users/$(id); }
-    function active()   { return signedIn() && exists(profilePath(uid())) && get(profilePath(uid())).data.active == true; }
+    // Active = has a profile, the profile is switched on, and the sign-in's e-mail is the one the admin
+    // registered (an account whose e-mail was changed, or an anonymous sign-in, gets nothing).
+    function active()   { return signedIn() && exists(profilePath(uid())) && get(profilePath(uid())).data.active == true
+                            && request.auth.token.email.lower() == get(profilePath(uid())).data.email; }
     function isAdmin()  { return active() && get(profilePath(uid())).data.role == 'admin'; }
     function isUser()   { return active() && get(profilePath(uid())).data.role == 'user'; }
-    function myEmail()  { return request.auth.token.email.lower(); }
+    // The e-mail of the signed-in person according to their PROFILE (only an admin can set it),
+    // not the Auth token (an account's token e-mail can be changed by the account itself).
+    function myEmail()  { return get(profilePath(uid())).data.email; }
 
     // ---------- helpers ----------
     // sign is "true"/"false" (strings); old data may hold booleans, so accept both when reading.
@@ -43,7 +48,7 @@ service cloud.firestore {
     // optional string field that may also be null (admin clears a value), at most n characters
     function maxOrNull(d, k, n) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= n); }
     // optional timestamp or ISO string
-    function timeOk(d, k) { return !(k in d) || d[k] is string || d[k] is timestamp; }
+    function timeOk(d, k) { return !(k in d) || (d[k] is string && d[k].size() <= 100) || d[k] is timestamp; }
 
     // Attached sheets: a list of at most 30 items, each a map ({ id, marks, description }).
     // Rules have no loops and a request may evaluate only 1000 expressions, so each index is
@@ -106,7 +111,7 @@ service cloud.firestore {
         'status', 'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo',
         'createdAt', 'updatedAt'
       ])
-      && d.JobNo is string && d.JobNo.size() > 0 && d.JobNo.size() <= 60
+      && d.JobNo is string && d.JobNo.trim().size() > 0 && d.JobNo.size() <= 60
       && d.jobKey == d.JobNo.trim().lower()
       && d.typeText in ['', 'bl', 'original']
       && d.get('showSignature', false) is bool && d.get('showStamp', false) is bool
@@ -131,6 +136,7 @@ service cloud.firestore {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return resource.data.ownerUid == uid()
         && !isSigned(resource.data)
+        && resource.data.get('status', '') != 'approved'
         && !changed.hasAny(['ownerUid', 'ownerEmail', 'JobNo', 'jobKey', 'sign', 'signedBy', 'signedAt',
                             'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo'])
         && (!changed.hasAny(['status']) || request.resource.data.get('status', null) == 'pending')
@@ -151,6 +157,8 @@ service cloud.firestore {
         && (!changed.hasAny(['sign', 'signedBy', 'signedAt'])
             || !isSigned(d) || d.get('signedBy', null) == myEmail())
         && (!changed.hasAny(['status']) || d.get('status', null) in ['pending', 'approved', 'revision_requested'])
+        && (!changed.hasAny(['approvedBy']) || d.get('approvedBy', null) == null || d.get('approvedBy', null) == myEmail())
+        && (!isSigned(resource.data) || changed.hasAny(['sign']) || !changed.hasAny(['signedBy', 'signedAt']))
         && maxOrNull(d, 'signedBy', 200) && maxOrNull(d, 'signedAt', 100)
         && maxOrNull(d, 'approvedBy', 200) && maxOrNull(d, 'approvedAt', 100)
         && maxOrNull(d, 'revisionComment', 5000) && maxOrNull(d, 'revisionAssignedTo', 128)
@@ -213,6 +221,9 @@ service cloud.firestore {
         allow create, update: if active() && userId == uid()
           && request.resource.data.keys().hasOnly(['key', 'name', 'text', 'n', 'j'])
           && request.resource.data.name.size() <= 200
+          && request.resource.data.key is string && request.resource.data.key.size() <= 200
+          && request.resource.data.n is int
+          && request.resource.data.j is string && request.resource.data.j.size() <= 400
           && request.resource.data.text.size() <= 1000;
         allow delete: if active() && userId == uid();
       }
@@ -235,6 +246,7 @@ service cloud.firestore {
         && request.resource.data.ownerUid == uid()
         && request.resource.data.ownerEmail == myEmail()
         && jobId.matches(uid() + '__.+')
+        && jobId == uid() + '__' + request.resource.data.JobNo.trim().replace('%', '%25').replace('/', '%2F')
         && request.resource.data.sign == 'false'
         && request.resource.data.lastEdited == myEmail()
         && !request.resource.data.keys().hasAny(['signedBy', 'signedAt', 'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo'])
@@ -269,6 +281,10 @@ service cloud.firestore {
         && request.resource.data.read == false
         && request.resource.data.type == 'revision'
         && request.resource.data.userUid is string && request.resource.data.userUid.size() > 0
+        && exists(profilePath(request.resource.data.userUid))
+        && get(profilePath(request.resource.data.userUid)).data.email == request.resource.data.userEmail
+        && request.resource.data.adminEmail == myEmail()
+        && (!('targetRoute' in request.resource.data) || request.resource.data.targetRoute.matches('^/[^:]*$'))
         && max(request.resource.data, 'userEmail', 200)
         && max(request.resource.data, 'title', 300)
         && max(request.resource.data, 'message', 2000)
@@ -292,6 +308,7 @@ service cloud.firestore {
       allow read: if active();
       allow create, update: if isAdmin()
         && request.resource.data.keys().hasOnly(['image', 'layout', 'updatedBy', 'updatedAt'])
+        && request.resource.data.get('updatedBy', null) == myEmail()
         && request.resource.data.get('image', '') is string
         && request.resource.data.get('image', '').size() <= 900000
         && (!('layout' in request.resource.data) || request.resource.data.layout is map);
@@ -302,6 +319,7 @@ service cloud.firestore {
       allow read: if active();
       allow write: if isAdmin()
         && request.resource.data.keys().hasOnly(['dataUrl', 'updatedBy', 'updatedAt'])
+        && request.resource.data.get('updatedBy', null) == myEmail()
         && request.resource.data.dataUrl is string
         && request.resource.data.dataUrl.size() <= 120000;
     }
