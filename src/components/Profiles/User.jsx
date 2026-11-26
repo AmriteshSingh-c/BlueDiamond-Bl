@@ -173,9 +173,11 @@ const User = () => {
                 )}
               </div>
             </div>
-          ) : (
+          ) : null}
+          {/* always mounted, only hidden: switching tabs must not throw away a half-typed B/L */}
+          <div className={activeUserSection === "notifications" ? "hidden" : ""}>
             <EditComponent selectedJobNo={selectedJobNo} />
-          )}
+          </div>
         </div>
       </div>
     );

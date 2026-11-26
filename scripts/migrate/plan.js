@@ -55,7 +55,7 @@ const bump = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
 
 // Firestore ids: no "/", not "." / "..", not "__x__". Job No "/" -> "%2F".
 function jobIdFor(jobNo) {
-  let id = String(jobNo).trim().replace(/\//g, "%2F");
+  let id = String(jobNo).trim().replace(/%/g, "%25").replace(/\//g, "%2F");
   if (id === "") id = "_blank";
   if (id === ".") id = "%2E";
   else if (id === "..") id = "%2E%2E";

@@ -84,8 +84,9 @@ export const EditComponent = ({ selectedJobNo }) => {
   };
 
   const addAttachedSheet = () => {
+    // Keep every sheet that is already there (even a blank one) and add one more.
     setAttachedSheets((prev) => [
-      ...normalizeAttachedSheets(prev),
+      ...(Array.isArray(prev) && prev.length ? prev : [{ id: 1, marks: "", description: "" }]),
       { id: Date.now() + Math.random(), marks: "", description: "" },
     ]);
   };
@@ -339,6 +340,8 @@ export const EditComponent = ({ selectedJobNo }) => {
     try {
       const { id } = await saveJob(user, content, { loadedId });
       setLoadedId(id);
+      // once saved the document is back with the admin: the "changes requested" banner goes away
+      setLoadedDoc((doc) => (doc && doc.status === "revision_requested" ? { ...doc, status: "pending" } : doc));
       setText("Edit");
       toast("Saved SuccessFully");
       // Remember the values for next time. Best effort: a failure here never
@@ -385,6 +388,7 @@ export const EditComponent = ({ selectedJobNo }) => {
                   name="searchtext"
                   className="w-36 border-0 bg-transparent text-slate-800 outline-none placeholder:text-slate-400"
                   placeholder="Job no"
+                  value={SearchText}
                   onChange={(e) => setSearchText(e.target.value)}
                 ></input>
               </div>

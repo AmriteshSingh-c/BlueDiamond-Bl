@@ -31,6 +31,14 @@ if (!window.crypto || !window.crypto.getRandomValues) {
 // tests mount the app with createRoot themselves and only use RTL's queries.
 // RTL's waitFor/findBy are told not to wrap their polling in act(): with React 18
 // that would hold back effects (the Firestore listeners) until the wait ends.
+
+// user-event 13 uses its own copy of @testing-library/dom, so RTL's act() wrapper does
+// not apply to it. With React 18's createRoot the re-render after a click would then
+// happen in a later microtask; wrapping makes every interaction fully flushed.
+const click = (el) => act(() => { userEvent.click(el); });
+const type = (el, text) => act(() => { userEvent.type(el, text); });
+const clear = (el) => act(() => { userEvent.clear(el); });
+
 global.IS_REACT_ACT_ENVIRONMENT = true;
 configure({ asyncWrapper: async (cb) => cb() });
 
@@ -96,10 +104,10 @@ const preSignIn = (email) => {
 };
 
 const typeCredentials = (email, password) => {
-  if (email) userEvent.type(screen.getByLabelText("Email Address"), email);
-  if (password) userEvent.type(screen.getByLabelText("Password"), password);
+  if (email) type(screen.getByLabelText("Email Address"), email);
+  if (password) type(screen.getByLabelText("Password"), password);
 };
-const clickSignIn = () => userEvent.click(screen.getByRole("button", { name: /Sign In|Signing in/ }));
+const clickSignIn = () => click(screen.getByRole("button", { name: /Sign In|Signing in/ }));
 const signInViaUI = (email, password) => {
   typeCredentials(email, password);
   clickSignIn();
@@ -190,8 +198,8 @@ describe("sign-in", () => {
     renderApp("/");
     signInViaUI(ANNA, "wrong-wrong");
     await screen.findByText("Invalid email or password.");
-    userEvent.clear(screen.getByLabelText("Password"));
-    userEvent.type(screen.getByLabelText("Password"), PASSWORD);
+    clear(screen.getByLabelText("Password"));
+    type(screen.getByLabelText("Password"), PASSWORD);
     clickSignIn();
     await expectPath("/user");
     await screen.findByText(STAFF_HOME);
@@ -224,7 +232,7 @@ describe("sign-in", () => {
     addAnna();
     const spy = jest.spyOn(fake.auth, "signInWithEmailAndPassword");
     renderApp("/");
-    userEvent.type(screen.getByLabelText("Password"), PASSWORD);
+    type(screen.getByLabelText("Password"), PASSWORD);
     fireEvent.submit(document.querySelector("form"));
     expect(screen.getByText("Please enter your email and password.")).toBeTruthy();
     expect(spy).not.toHaveBeenCalled();
@@ -246,7 +254,7 @@ describe("sign-in", () => {
     renderApp("/");
     // fireEvent.change bypasses the <input type=email> sanitiser so the app's own trim() is exercised
     fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: `  ${ANNA}  ` } });
-    userEvent.type(screen.getByLabelText("Password"), PASSWORD);
+    type(screen.getByLabelText("Password"), PASSWORD);
     fireEvent.submit(document.querySelector("form"));
     await expectPath("/user");
     expect(spy.mock.calls[0][1]).toBe(ANNA);
@@ -276,7 +284,7 @@ describe("sign-in", () => {
     clickSignIn();
     const busy = await screen.findByRole("button", { name: "Signing in…" });
     expect(busy.disabled).toBe(true);
-    userEvent.click(busy);
+    click(busy);
     await expectPath("/user");
     expect(spy).toHaveBeenCalledTimes(1);
   });
@@ -418,29 +426,36 @@ describe("access changes while signed in", () => {
     expect(screen.queryByText(ADMIN_HOME)).toBeNull();
   });
 
-  test("a deactivated person is not offered the app again when they return to / and sign in again", async () => {
+  test("a person deactivated while signed in is signed out at once and cannot sign back in", async () => {
     const uid = addAnna();
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
     change(`users/${uid}`, { active: false });
     await screen.findByText(DENIED);
+    // the session itself ends (no live Firebase session is left behind)
+    await waitFor(() => expect(state.currentUser).toBeNull());
     act(() => {
       navigate("/");
     });
-    // signed in but deactivated: the sign-in page explains and signs them out
+    signInViaUI(ANNA, PASSWORD);
+    // signing in again explains why they cannot continue, and signs them out again
     await screen.findByText(/has been deactivated/);
     await waitFor(() => expect(state.currentUser).toBeNull());
   });
 
-  test("re-activating a person restores access without signing in again", async () => {
+  test("re-activating a person lets them sign in again (the old session was ended)", async () => {
     const uid = addAnna();
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
     change(`users/${uid}`, { active: false });
-    await screen.findByText(DENIED);
+    await waitFor(() => expect(state.currentUser).toBeNull());
     change(`users/${uid}`, { active: true });
+    act(() => {
+      navigate("/");
+    });
+    signInViaUI(ANNA, PASSWORD);
     expect(await screen.findByText(STAFF_HOME)).toBeTruthy();
   });
 
@@ -568,7 +583,7 @@ describe("route gating", () => {
 
   test("the 404 page link goes back to the sign-in page", async () => {
     renderApp("/whatever");
-    userEvent.click(await screen.findByRole("link", { name: /Go to the home page/ }));
+    click(await screen.findByRole("link", { name: /Go to the home page/ }));
     await expectPath("/");
     expect(screen.getByRole("button", { name: "Sign In" })).toBeTruthy();
   });
@@ -606,7 +621,7 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await expectPath("/");
     expect(await screen.findByRole("button", { name: "Sign In" })).toBeTruthy();
     expect(state.currentUser).toBeNull();
@@ -620,7 +635,7 @@ describe("logout", () => {
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
     expect(state.listeners.size).toBeGreaterThan(0);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     await waitFor(() => expect(state.listeners.size).toBe(0));
     expect(state.authListeners.size).toBe(1);
@@ -632,7 +647,7 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     act(() => {
       navigate("/user");
@@ -652,8 +667,8 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
-    userEvent.type(document.querySelectorAll("input.input-field")[0], "ANNA-JOB-1");
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    type(document.querySelectorAll("input.input-field")[0], "ANNA-JOB-1");
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     signInViaUI("carl@gmail.com", PASSWORD);
     await screen.findByText(STAFF_HOME);
@@ -666,7 +681,7 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(BOSS, PASSWORD);
     await screen.findByText(ADMIN_HOME);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await expectPath("/");
     await screen.findByRole("button", { name: "Sign In" });
     await waitFor(() => expect(state.listeners.size).toBe(0));
@@ -678,7 +693,7 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     expect(screen.getByLabelText("Email Address").value).toBe("");
     expect(screen.getByLabelText("Password").value).toBe("");
@@ -690,8 +705,8 @@ describe("mustChangePassword", () => {
   const NEW_PW = "brand-new-pw-9";
   const submitBtn = () => screen.getByRole("button", { name: "Set password" });
   const fillNew = (a, b) => {
-    if (a) userEvent.type(screen.getByLabelText("New password"), a);
-    if (b) userEvent.type(screen.getByLabelText("Repeat the new password"), b);
+    if (a) type(screen.getByLabelText("New password"), a);
+    if (b) type(screen.getByLabelText("Repeat the new password"), b);
   };
 
   const signInMustChange = async (overrides = {}) => {
@@ -748,7 +763,7 @@ describe("mustChangePassword", () => {
   test("validation: fewer than 8 characters is refused and nothing is written", async () => {
     const uid = await signInMustChange();
     fillNew("short12", "short12");
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("Use at least 8 characters.");
     expect(state.users[ANNA].password).toBe(PASSWORD);
     expect(state.data[`users/${uid}`].mustChangePassword).toBe(true);
@@ -757,21 +772,21 @@ describe("mustChangePassword", () => {
   test("validation: exactly 8 characters is accepted", async () => {
     await signInMustChange();
     fillNew("12345678", "12345678");
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await screen.findByText(STAFF_HOME);
     expect(state.users[ANNA].password).toBe("12345678");
   });
 
   test("validation: empty fields are refused", async () => {
     await signInMustChange();
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("Use at least 8 characters.");
   });
 
   test("validation: the two passwords must match", async () => {
     const uid = await signInMustChange();
     fillNew(NEW_PW, NEW_PW + "x");
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("The two passwords do not match.");
     expect(state.users[ANNA].password).toBe(PASSWORD);
     expect(state.data[`users/${uid}`].mustChangePassword).toBe(true);
@@ -780,7 +795,7 @@ describe("mustChangePassword", () => {
   test("success: the password is changed, the flag is cleared and the app is shown", async () => {
     const uid = await signInMustChange();
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await expectPath("/user");
     expect(await screen.findByText(STAFF_HOME)).toBeTruthy();
     expect(screen.queryByText("Choose a new password")).toBeNull();
@@ -798,7 +813,7 @@ describe("mustChangePassword", () => {
     signInViaUI(BOSS, PASSWORD);
     await screen.findByText("Choose a new password");
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await expectPath("/admin");
     expect(await screen.findByText(ADMIN_HOME)).toBeTruthy();
   });
@@ -806,14 +821,14 @@ describe("mustChangePassword", () => {
   test("after the change the OLD password no longer signs in and the new one does", async () => {
     await signInMustChange();
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await screen.findByText(STAFF_HOME);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     signInViaUI(ANNA, PASSWORD);
     expect(await screen.findByText("Invalid email or password.")).toBeTruthy();
-    userEvent.clear(screen.getByLabelText("Password"));
-    userEvent.type(screen.getByLabelText("Password"), NEW_PW);
+    clear(screen.getByLabelText("Password"));
+    type(screen.getByLabelText("Password"), NEW_PW);
     clickSignIn();
     await expectPath("/user");
   });
@@ -822,7 +837,7 @@ describe("mustChangePassword", () => {
     const uid = await signInMustChange();
     jest.spyOn(fake.auth, "updatePassword").mockRejectedValueOnce(Object.assign(new Error("Backend exploded"), { code: "auth/internal-error" }));
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("Backend exploded");
     expect(screen.getByText("Choose a new password")).toBeTruthy();
     expect(screen.queryByText(STAFF_HOME)).toBeNull();
@@ -836,7 +851,7 @@ describe("mustChangePassword", () => {
     await signInMustChange();
     jest.spyOn(fake.auth, "updatePassword").mockRejectedValueOnce(Object.assign(new Error("x"), { code: "auth/requires-recent-login" }));
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("Please sign out and sign in again, then change the password.");
   });
 
@@ -844,7 +859,7 @@ describe("mustChangePassword", () => {
     await signInMustChange();
     jest.spyOn(fake.auth, "updatePassword").mockRejectedValueOnce({});
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toBe("Could not change the password.");
   });
 
@@ -852,7 +867,7 @@ describe("mustChangePassword", () => {
     const uid = await signInMustChange();
     jest.spyOn(fake.firestore, "updateDoc").mockRejectedValueOnce(new Error("Missing or insufficient permissions."));
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     expect((await screen.findByRole("alert")).textContent).toMatch(/permissions/);
     expect(screen.queryByText(STAFF_HOME)).toBeNull();
     expect(state.data[`users/${uid}`].mustChangePassword).toBe(true);
@@ -862,15 +877,15 @@ describe("mustChangePassword", () => {
     await signInMustChange();
     jest.spyOn(fake.auth, "updatePassword").mockRejectedValueOnce(new Error("temporary glitch"));
     fillNew(NEW_PW, NEW_PW);
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await screen.findByText("temporary glitch");
-    userEvent.click(submitBtn());
+    click(submitBtn());
     await screen.findByText(STAFF_HOME);
   });
 
   test("the Logout button on the password screen signs out and returns to sign-in", async () => {
     await signInMustChange();
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     expect(state.currentUser).toBeNull();
     expect(screen.queryByText("Choose a new password")).toBeNull();
@@ -901,7 +916,7 @@ describe("browser storage", () => {
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
     expect(dump()).not.toContain(PASSWORD);
-    userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     expect(window.localStorage.length).toBe(0);
     expect(dump()).not.toContain(PASSWORD);
@@ -933,9 +948,9 @@ describe("browser storage", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText("Choose a new password");
-    userEvent.type(screen.getByLabelText("New password"), "brand-new-pw-9");
-    userEvent.type(screen.getByLabelText("Repeat the new password"), "brand-new-pw-9");
-    userEvent.click(screen.getByRole("button", { name: "Set password" }));
+    type(screen.getByLabelText("New password"), "brand-new-pw-9");
+    type(screen.getByLabelText("Repeat the new password"), "brand-new-pw-9");
+    click(screen.getByRole("button", { name: "Set password" }));
     await screen.findByText(STAFF_HOME);
     expect(dump()).not.toContain("brand-new-pw-9");
     expect(dump()).not.toContain(PASSWORD);

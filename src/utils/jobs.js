@@ -12,7 +12,9 @@ export const isSigned = (draft) =>
 // (the JobNo field keeps the original text). Ids that never contained "/"
 // are unchanged, so existing documents keep working.
 export const docIdFor = (jobNo) => {
-  const id = String(jobNo ?? "").trim().replace(/\//g, "%2F");
+  // "%" is encoded first so that "A/B" (-> A%2FB) and a Job No literally typed as "A%2FB"
+  // (-> A%252FB) can never end up with the same document id.
+  const id = String(jobNo ?? "").trim().replace(/%/g, "%25").replace(/\//g, "%2F");
   if (!id || id === "." || id === ".." || /^__.*__$/.test(id)) return null;
   return id;
 };

@@ -1,20 +1,26 @@
-// Firestore security rules for BlueDiamond B/L.
+// Firestore security rules for BlueDiamond B/L (data model v2, see docs/DATA-MODEL.md).
 //
 // Who may do what is decided HERE, on the server. The React app only hides
 // buttons; these rules are what actually protect the data.
 //
 //   users/{uid}                     profile: role ("admin" | "user") and active flag.
 //                                   Written by an admin only. Nobody can change their own role.
-//   bldraft/{ownerUid}__{jobId}     B/Ls. A staff member reads/writes only their own,
-//                                   and only while unsigned. The admin reads all and may
-//                                   change nothing except the signature fields.
+//   bldraft/{ownerUid}__{jobId}     B/Ls. Read/list: the admin, or the CURRENT owner (field ownerUid).
+//                                   Staff create/edit their own while unsigned; they never touch
+//                                   owner, Job No, signature, approval or revision fields, and can only
+//                                   set status to "pending". The admin may change only the system fields
+//                                   (sign, status, approval, revision, owner transfer), never content.
+//                                   Nobody deletes.
+//   notifications/{id}              revision alerts. Only the addressee reads; only the admin creates;
+//                                   the addressee may only flip "read" to true. No delete.
 //   users/{uid}/lanes/{laneId}      private suggestion history, one doc per consignor+consignee
 //   users/{uid}/parties/{id}        private address book
 //                                   Only that user can read or write them - not even the admin.
-//   bltemplates/{id}                print layouts: read by active users, written by the admin
+//   systemSettings/billTemplate     print template image + layout: read by active people, written by the admin
 //   secure/signature                the admin's signature image: same
 //
 // A person with no profile, or with active == false, gets nothing at all.
+// Everything not listed above is closed.
 // Test these rules against the emulator with:  npm run test:rules
 rules_version = '2';
 service cloud.firestore {
@@ -30,36 +36,137 @@ service cloud.firestore {
     function myEmail()  { return request.auth.token.email.lower(); }
 
     // ---------- helpers ----------
+    // sign is "true"/"false" (strings); old data may hold booleans, so accept both when reading.
     function isSigned(d) { return d.get('sign', 'false') == 'true' || d.get('sign', 'false') == true; }
-    function max(d, k, n) { return d.get(k, '') is string && d.get(k, '').size() <= n; }
+    // optional string field, at most n characters
+    function max(d, k, n) { return !(k in d) || (d[k] is string && d[k].size() <= n); }
+    // optional string field that may also be null (admin clears a value), at most n characters
+    function maxOrNull(d, k, n) { return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= n); }
+    // optional timestamp or ISO string
+    function timeOk(d, k) { return !(k in d) || d[k] is string || d[k] is timestamp; }
 
-    // Every field a B/L may contain. Anything else is rejected.
+    // Attached sheets: a list of at most 30 items, each a map ({ id, marks, description }).
+    // Rules have no loops and a request may evaluate only 1000 expressions, so each index is
+    // written out by hand. Measured on the emulator: checking even one string inside each of 30
+    // items does not fit next to the other checks of a fully filled B/L, so the contents of an
+    // item are not inspected here (they are bounded by Firestore's 1 MiB document limit).
+    function sheetsOk(d) {
+      let l = d.get('attachedSheets', []);
+      let n = l.size();
+      return l is list && n <= 30
+            && (n <= 0 || l[0] is map)
+            && (n <= 1 || l[1] is map)
+            && (n <= 2 || l[2] is map)
+            && (n <= 3 || l[3] is map)
+            && (n <= 4 || l[4] is map)
+            && (n <= 5 || l[5] is map)
+            && (n <= 6 || l[6] is map)
+            && (n <= 7 || l[7] is map)
+            && (n <= 8 || l[8] is map)
+            && (n <= 9 || l[9] is map)
+            && (n <= 10 || l[10] is map)
+            && (n <= 11 || l[11] is map)
+            && (n <= 12 || l[12] is map)
+            && (n <= 13 || l[13] is map)
+            && (n <= 14 || l[14] is map)
+            && (n <= 15 || l[15] is map)
+            && (n <= 16 || l[16] is map)
+            && (n <= 17 || l[17] is map)
+            && (n <= 18 || l[18] is map)
+            && (n <= 19 || l[19] is map)
+            && (n <= 20 || l[20] is map)
+            && (n <= 21 || l[21] is map)
+            && (n <= 22 || l[22] is map)
+            && (n <= 23 || l[23] is map)
+            && (n <= 24 || l[24] is map)
+            && (n <= 25 || l[25] is map)
+            && (n <= 26 || l[26] is map)
+            && (n <= 27 || l[27] is map)
+            && (n <= 28 || l[28] is map)
+            && (n <= 29 || l[29] is map);
+    }
+
+    // Every field a B/L may contain, with type and size limits. Anything else is rejected.
+    // (sheetsOk is checked separately, see create / staffMayUpdate.)
+    // Size limits are per group of fields: the strings of a group are added up (which also forces
+    // every one of them to be a string) and the total is capped. A per-field check does not fit
+    // into the 1000-expression budget Firestore allows a rule once a real, fully filled B/L is written.
     function validJob(d) {
       return d.keys().hasOnly([
-        'JobNo', 'jobKey', 'Consignor', 'Consignee', 'NotifyParty', 'MTDNo', 'ShipmentRef',
+        // content (written by the owner)
+        'JobNo', 'Consignor', 'Consignee', 'NotifyParty', 'MTDNo', 'ShipmentRef',
         'PlaceOfAcceptance', 'DateOfAcceptance', 'PortOfLoading', 'PortOfDischarge',
         'VesselVoyage', 'PlaceOfDelivery', 'DateOfDelivery', 'ModeOfTransport', 'Route',
-        'ContainerNo', 'Marks', 'Description', 'attachedSheetMarks', 'attachedSheetDescription',
-        'GrossWeight', 'Measurement', 'DeliveryAgent', 'FreightAmount', 'NumberOfBl',
-        'PlaceAndDate', 'FreightPayable',
-        'typeText', 'templateId', 'sign', 'signedBy', 'signedAt',
-        'ownerUid', 'ownerEmail', 'lastEdited', 'createdAt', 'updatedAt'
+        'ContainerNo', 'Marks', 'Description', 'GrossWeight', 'Measurement', 'DeliveryAgent',
+        'FreightAmount', 'NumberOfBl', 'PlaceAndDate', 'FreightPayable',
+        'attachedSheetMarks', 'attachedSheetDescription', 'attachedSheets',
+        'typeText', 'showSignature', 'showStamp',
+        // system
+        'jobKey', 'ownerUid', 'ownerEmail', 'lastEdited', 'sign', 'signedBy', 'signedAt',
+        'status', 'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo',
+        'createdAt', 'updatedAt'
       ])
       && d.JobNo is string && d.JobNo.size() > 0 && d.JobNo.size() <= 60
-      && d.jobKey == d.JobNo.lower()
+      && d.jobKey == d.JobNo.trim().lower()
       && d.typeText in ['', 'bl', 'original']
-      && max(d, 'templateId', 80)
-      && max(d, 'Consignor', 1000) && max(d, 'Consignee', 1000) && max(d, 'NotifyParty', 1000)
-      && max(d, 'DeliveryAgent', 1000) && max(d, 'ContainerNo', 6000) && max(d, 'Marks', 6000)
-      && max(d, 'Description', 6000) && max(d, 'attachedSheetMarks', 12000)
-      && max(d, 'attachedSheetDescription', 12000) && max(d, 'GrossWeight', 6000)
-      && max(d, 'Measurement', 6000)
-      && max(d, 'MTDNo', 200) && max(d, 'ShipmentRef', 200) && max(d, 'PlaceOfAcceptance', 200)
-      && max(d, 'DateOfAcceptance', 200) && max(d, 'PortOfLoading', 200)
-      && max(d, 'PortOfDischarge', 200) && max(d, 'VesselVoyage', 200)
-      && max(d, 'PlaceOfDelivery', 200) && max(d, 'DateOfDelivery', 200)
-      && max(d, 'ModeOfTransport', 200) && max(d, 'Route', 200) && max(d, 'FreightAmount', 200)
-      && max(d, 'NumberOfBl', 200) && max(d, 'PlaceAndDate', 200) && max(d, 'FreightPayable', 200);
+      && d.get('showSignature', false) is bool && d.get('showStamp', false) is bool
+      && (!('status' in d) || d.status in ['pending', 'approved', 'revision_requested'])
+      // parties and agent: 4 x 1000
+      && (d.get('Consignor', '') + d.get('Consignee', '') + d.get('NotifyParty', '') + d.get('DeliveryAgent', '')).size() <= 4000
+      // cargo texts: 5 x 6000
+      && (d.get('ContainerNo', '') + d.get('Marks', '') + d.get('Description', '') + d.get('GrossWeight', '') + d.get('Measurement', '')).size() <= 30000
+      // legacy mirrors of sheet 1: 2 x 12000
+      && (d.get('attachedSheetMarks', '') + d.get('attachedSheetDescription', '')).size() <= 24000
+      // short fields: 15 x 200
+      && (d.get('MTDNo', '') + d.get('ShipmentRef', '') + d.get('PlaceOfAcceptance', '') + d.get('DateOfAcceptance', '')
+          + d.get('PortOfLoading', '') + d.get('PortOfDischarge', '') + d.get('VesselVoyage', '') + d.get('PlaceOfDelivery', '')
+          + d.get('DateOfDelivery', '') + d.get('ModeOfTransport', '') + d.get('Route', '') + d.get('FreightAmount', '')
+          + d.get('NumberOfBl', '') + d.get('PlaceAndDate', '') + d.get('FreightPayable', '')).size() <= 3000
+      && timeOk(d, 'createdAt') && timeOk(d, 'updatedAt');
+    }
+
+    // Staff update of a B/L they currently own: only while unsigned; ownership, Job No, signature,
+    // approval and revision fields are off limits; status may only become "pending".
+    function staffMayUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.ownerUid == uid()
+        && !isSigned(resource.data)
+        && !changed.hasAny(['ownerUid', 'ownerEmail', 'JobNo', 'jobKey', 'sign', 'signedBy', 'signedAt',
+                            'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo'])
+        && (!changed.hasAny(['status']) || request.resource.data.get('status', null) == 'pending')
+        && request.resource.data.lastEdited == myEmail()
+        && validJob(request.resource.data)
+        && (!changed.hasAny(['attachedSheets']) || sheetsOk(request.resource.data));
+    }
+
+    // Admin update of a B/L: system fields only (never content). A signature must carry the admin's
+    // own e-mail; a new owner must be an active "user" profile and ownerEmail must match it.
+    function adminMayUpdate() {
+      let d = request.resource.data;
+      let changed = d.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+               'sign', 'signedBy', 'signedAt', 'status', 'approvedBy', 'approvedAt',
+               'revisionComment', 'revisionAssignedTo', 'ownerUid', 'ownerEmail', 'updatedAt'])
+        && (!changed.hasAny(['sign']) || d.get('sign', null) in ['true', 'false'])
+        && (!changed.hasAny(['sign', 'signedBy', 'signedAt'])
+            || !isSigned(d) || d.get('signedBy', null) == myEmail())
+        && (!changed.hasAny(['status']) || d.get('status', null) in ['pending', 'approved', 'revision_requested'])
+        && maxOrNull(d, 'signedBy', 200) && maxOrNull(d, 'signedAt', 100)
+        && maxOrNull(d, 'approvedBy', 200) && maxOrNull(d, 'approvedAt', 100)
+        && maxOrNull(d, 'revisionComment', 5000) && maxOrNull(d, 'revisionAssignedTo', 128)
+        && timeOk(d, 'updatedAt')
+        && (!changed.hasAny(['ownerUid', 'ownerEmail'])
+            || validNewOwner(d.get('ownerUid', null), d.get('ownerEmail', null)));
+    }
+
+    // The person a B/L is being handed to: an ACTIVE profile with role "user",
+    // and the ownerEmail written must be that profile's e-mail.
+    function validNewOwner(newUid, newEmail) {
+      return newUid is string && newEmail is string
+        && exists(profilePath(newUid))
+        && get(profilePath(newUid)).data.active == true
+        && get(profilePath(newUid)).data.role == 'user'
+        && get(profilePath(newUid)).data.email == newEmail;
     }
 
     // ---------- profiles ----------
@@ -72,6 +179,7 @@ service cloud.firestore {
       allow create: if isAdmin() && userId != uid()
         && request.resource.data.keys().hasOnly(['email', 'role', 'active', 'mustChangePassword', 'createdBy', 'createdAt'])
         && request.resource.data.email is string
+        && request.resource.data.email == request.resource.data.email.lower()
         && request.resource.data.role in ['user', 'admin']
         && request.resource.data.active == true
         && request.resource.data.mustChangePassword == true
@@ -81,7 +189,8 @@ service cloud.firestore {
         // admin: change someone else's role or active flag (never their own)
         (isAdmin() && userId != uid()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'active'])
-          && request.resource.data.role in ['user', 'admin'])
+          && request.resource.data.role in ['user', 'admin']
+          && request.resource.data.active is bool)
         ||
         // a person: only clear their own "must change password" flag
         (active() && userId == uid()
@@ -111,7 +220,7 @@ service cloud.firestore {
 
     // ---------- B/Ls ----------
     match /bldraft/{jobId} {
-      // A staff member only ever sees their own; queries must filter by ownerUid.
+      // A staff member only ever sees what they currently own; queries must filter by ownerUid.
       // get: a staff member may also ask about an id that does not exist yet, as
       // long as the id is in their own namespace (the app does this before saving).
       // Asking about anybody else's id is refused whether or not it exists, so
@@ -120,39 +229,73 @@ service cloud.firestore {
         || (isUser() && (resource == null ? jobId.matches(uid() + '__.+') : resource.data.ownerUid == uid()));
       allow list: if isAdmin() || (isUser() && resource.data.ownerUid == uid());
 
+      // Staff create: own uid, own id namespace, unsigned, no approval / revision /
+      // signature fields, status absent or "pending".
       allow create: if isUser()
         && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerEmail == myEmail()
         && jobId.matches(uid() + '__.+')
         && request.resource.data.sign == 'false'
         && request.resource.data.lastEdited == myEmail()
-        && validJob(request.resource.data);
+        && !request.resource.data.keys().hasAny(['signedBy', 'signedAt', 'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo'])
+        && request.resource.data.get('status', 'pending') == 'pending'
+        && validJob(request.resource.data)
+        && sheetsOk(request.resource.data);
 
       allow update: if
-        // staff: own document, only while unsigned, and it stays unsigned
-        (isUser()
-          && resource.data.ownerUid == uid()
-          && !isSigned(resource.data)
-          && request.resource.data.ownerUid == resource.data.ownerUid
-          && request.resource.data.sign == 'false'
-          && request.resource.data.lastEdited == myEmail()
-          && validJob(request.resource.data))
+        // staff: the current owner, only while unsigned; ownership, Job No, signature,
+        // approval and revision fields are off limits; status may only become "pending".
+        (isUser() && staffMayUpdate())
         ||
-        // admin: signature fields only, and a signature must carry the admin's own e-mail
-        (isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sign', 'signedBy', 'signedAt'])
-          && (request.resource.data.sign != 'true' || request.resource.data.signedBy == myEmail()));
+        // admin: system fields only (never content). A signature must carry the admin's own
+        // e-mail; a new owner must be an active "user" profile and ownerEmail must match it.
+        (isAdmin() && adminMayUpdate());
 
       allow delete: if false;
     }
 
-    // ---------- layouts and signature ----------
-    match /bltemplates/{templateId} {
+    // ---------- revision alerts ----------
+    match /notifications/{noteId} {
+      // Only the addressee. Queries must filter by userUid.
+      allow get, list: if active() && resource.data.userUid == uid();
+
+      // Only the admin creates them, unread.
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly([
+             'userUid', 'userEmail', 'type', 'title', 'message', 'jobNo', 'jobId',
+             'comment', 'targetRoute', 'read', 'createdAt', 'adminEmail'])
+        && request.resource.data.keys().hasAll([
+             'userUid', 'userEmail', 'type', 'title', 'message', 'jobNo', 'jobId', 'read', 'createdAt', 'adminEmail'])
+        && request.resource.data.read == false
+        && request.resource.data.type == 'revision'
+        && request.resource.data.userUid is string && request.resource.data.userUid.size() > 0
+        && max(request.resource.data, 'userEmail', 200)
+        && max(request.resource.data, 'title', 300)
+        && max(request.resource.data, 'message', 2000)
+        && max(request.resource.data, 'jobNo', 200)
+        && max(request.resource.data, 'jobId', 400)
+        && max(request.resource.data, 'comment', 5000)
+        && max(request.resource.data, 'targetRoute', 400)
+        && max(request.resource.data, 'adminEmail', 200)
+        && timeOk(request.resource.data, 'createdAt');
+
+      // The addressee may only mark it read.
+      allow update: if active() && resource.data.userUid == uid()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+
+      allow delete: if false;
+    }
+
+    // ---------- print template and signature ----------
+    match /systemSettings/billTemplate {
       allow read: if active();
       allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['name', 'pages', 'updatedBy', 'updatedAt'])
-        && request.resource.data.name is string && request.resource.data.name.size() <= 80
-        && request.resource.data.pages is map;
-      allow delete: if isAdmin();
+        && request.resource.data.keys().hasOnly(['image', 'layout', 'updatedBy', 'updatedAt'])
+        && request.resource.data.get('image', '') is string
+        && request.resource.data.get('image', '').size() <= 900000
+        && (!('layout' in request.resource.data) || request.resource.data.layout is map);
+      allow delete: if false;
     }
 
     match /secure/signature {

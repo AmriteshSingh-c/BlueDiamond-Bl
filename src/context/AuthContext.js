@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import * as authService from "../services/auth";
 
 const UserContext = createContext();
@@ -38,6 +38,18 @@ export const AuthContextProvider = ({ children }) => {
       }
     );
   }, [uid]);
+
+  // Somebody who HAD access and is deactivated while signed in is signed out straight away
+  // (the rules already refuse them all data; this also ends their session).
+  const hadAccess = useRef(false);
+  useEffect(() => {
+    if (profile && profile.active) hadAccess.current = true;
+    else if (hadAccess.current && user && profile && !profile.active) {
+      hadAccess.current = false;
+      authService.logout();
+    }
+    if (!user) hadAccess.current = false;
+  }, [profile, user]);
 
   const value = useMemo(() => {
     const role = profile && profile.active ? profile.role : null;
