@@ -16,8 +16,10 @@
 //   users/{uid}/lanes/{laneId}      private suggestion history, one doc per consignor+consignee
 //   users/{uid}/parties/{id}        private address book
 //                                   Only that user can read or write them - not even the admin.
-//   systemSettings/billTemplate     print template image + layout: read by active people, written by the admin
-//   secure/signature                the admin's signature image: same
+//   bltemplates/{id}                print layouts designed by the admin: read by active people, written
+//                                   (create/edit/delete) by the admin only. A B/L stores the chosen
+//                                   layout id in its content field templateId.
+//   secure/signature                the admin's signature image: read by active people, written by the admin
 //
 // A person with no profile, or with active == false, gets nothing at all.
 // Everything not listed above is closed.
@@ -105,7 +107,7 @@ service cloud.firestore {
         'ContainerNo', 'Marks', 'Description', 'GrossWeight', 'Measurement', 'DeliveryAgent',
         'FreightAmount', 'NumberOfBl', 'PlaceAndDate', 'FreightPayable',
         'attachedSheetMarks', 'attachedSheetDescription', 'attachedSheets',
-        'typeText', 'showSignature', 'showStamp',
+        'typeText', 'showSignature', 'showStamp', 'templateId',
         // system
         'jobKey', 'ownerUid', 'ownerEmail', 'lastEdited', 'sign', 'signedBy', 'signedAt',
         'status', 'approvedBy', 'approvedAt', 'revisionComment', 'revisionAssignedTo',
@@ -115,6 +117,7 @@ service cloud.firestore {
       && d.jobKey == d.JobNo.trim().lower()
       && d.typeText in ['', 'bl', 'original']
       && d.get('showSignature', false) is bool && d.get('showStamp', false) is bool
+      && max(d, 'templateId', 80) // id of the print layout (bltemplates/{id}); content, staff may change it
       && (!('status' in d) || d.status in ['pending', 'approved', 'revision_requested'])
       // parties and agent: 4 x 1000
       && (d.get('Consignor', '') + d.get('Consignee', '') + d.get('NotifyParty', '') + d.get('DeliveryAgent', '')).size() <= 4000
@@ -303,16 +306,20 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ---------- print template and signature ----------
-    match /systemSettings/billTemplate {
+    // ---------- print layouts and signature ----------
+    // A layout = { name, pages: { bl: {...}, attached: {...} }, updatedBy, updatedAt }. It holds up to two
+    // JPEG data-URL scans inside pages, so its size is bounded only by Firestore's 1 MiB document limit:
+    // rules cannot loop over or inspect nested maps, so the contents of pages are not checked here.
+    match /bltemplates/{templateId} {
       allow read: if active();
       allow create, update: if isAdmin()
-        && request.resource.data.keys().hasOnly(['image', 'layout', 'updatedBy', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['name', 'pages', 'updatedBy', 'updatedAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 80
+        && request.resource.data.pages is map
         && request.resource.data.get('updatedBy', null) == myEmail()
-        && request.resource.data.get('image', '') is string
-        && request.resource.data.get('image', '').size() <= 900000
-        && (!('layout' in request.resource.data) || request.resource.data.layout is map);
-      allow delete: if false;
+        && timeOk(request.resource.data, 'updatedAt');
+      allow delete: if isAdmin();
     }
 
     match /secure/signature {

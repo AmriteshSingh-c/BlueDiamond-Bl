@@ -1,27 +1,35 @@
 import React from "react";
+import { btn, chip } from "./ui";
 
-const AdminList = ({ draft, handleClick }) => {
+const STAMP = { bl: "Draft", original: "Original" };
+
+// One unsigned job in the admin's to-do list.
+const AdminList = ({ draft, handleClick, selected }) => {
   return (
     <div
-      key={draft.JobNo}
-      className="ml-[30px] max-w-[50%] flex flex-row justify-evenly border-2 border-solid border-blue-600 my-[20px] p-[5px] text-2xl"
+      className={`flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 transition-colors ${
+        selected ? "border-blue-400 bg-blue-50" : "border-slate-200 bg-white hover:border-slate-300"
+      }`}
     >
-      <div>
-        JobNo:<span className="font-bold text-2xl">{draft.JobNo}</span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-base font-bold text-slate-900">{draft.JobNo}</span>
+          <span className={draft.typeText === "original" ? chip.green : chip.amber}>
+            {STAMP[draft.typeText] || "Non-negotiable"}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate text-sm text-slate-500">
+          Edited by <span className="font-medium text-slate-700">{draft.lastEdited}</span>
+        </div>
       </div>
-      <div>
-        <button
-          className="border-2 border-solid bg-green-500 p-[5px] rounded-[10%] font-bold"
-          onClick={() => {
-            handleClick(draft);
-          }}
-        >
-          Check Preview
-        </button>
-      </div>
-      <div>
-        Last Edited By <span className="font-bold">{draft.lastEdited}</span>
-      </div>
+      <button
+        className={selected ? btn.primary : btn.secondary}
+        onClick={() => {
+          handleClick(draft);
+        }}
+      >
+        Check Preview
+      </button>
     </div>
   );
 };

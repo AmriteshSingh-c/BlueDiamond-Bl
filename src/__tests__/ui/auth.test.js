@@ -75,8 +75,10 @@ const pathNow = () => screen.getByTestId("path").textContent;
 const expectPath = (p) => waitFor(() => expect(pathNow()).toBe(p));
 
 const DENIED = /You are not authorized to access this page/;
-const STAFF_HOME = "House B/L Portal";
-const ADMIN_HOME = "BlueDiamond Control Center";
+// What identifies each home screen now that the old page headings are gone: the staff screen has the
+// "Draft workspace" tab, the admin screen shows the "Administrator" role chip in the top bar.
+const STAFF_HOME = "Draft workspace";
+const ADMIN_HOME = "Administrator";
 
 const PASSWORD = "secret-pw-1";
 // profile === null => a Firebase account with NO users/{uid} document
@@ -667,12 +669,12 @@ describe("logout", () => {
     renderApp("/");
     signInViaUI(ANNA, PASSWORD);
     await screen.findByText(STAFF_HOME);
-    type(document.querySelectorAll("input.input-field")[0], "ANNA-JOB-1");
+    type(document.getElementById("field-JobNo"), "ANNA-JOB-1");
     click(screen.getByRole("button", { name: "Logout" }));
     await screen.findByRole("button", { name: "Sign In" });
     signInViaUI("carl@gmail.com", PASSWORD);
     await screen.findByText(STAFF_HOME);
-    expect(document.querySelectorAll("input.input-field")[0].value).toBe("");
+    expect(document.getElementById("field-JobNo").value).toBe("");
     expect(document.body.textContent).not.toMatch(/ANNA-JOB-1/);
   });
 

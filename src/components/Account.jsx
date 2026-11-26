@@ -1,9 +1,14 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
 import { UserAuth } from "../context/AuthContext";
+import { ROLE_LABEL } from "../config/roles";
+import Brand from "./Brand";
+import { btn, chip } from "./ui";
 
+// Slim top bar shown on every signed-in screen: brand on the left, who is
+// signed in (with their role) and Logout on the right.
 const Account = () => {
-  const { user, logout } = UserAuth();
+  const { user, logout, role } = UserAuth();
   const navigate = useNavigate();
 
   const handleLogout = async () => {
@@ -17,25 +22,30 @@ const Account = () => {
   };
 
   return (
-    <div className="mb-8 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-slate-500">
-            Logged in as
-          </p>
-          <p className="mt-2 text-2xl font-bold text-slate-900">
-            <span className="text-blue-700">Welcome</span> {user && user.email}
-          </p>
+    <header className="border-b border-slate-200 bg-white">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2.5">
+        <Brand />
+        <div className="ml-auto flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-100 text-sm font-bold uppercase text-indigo-800"
+            >
+              {user && user.email ? user.email[0] : "?"}
+            </span>
+            <div className="hidden leading-tight sm:block">
+              <div className="text-sm font-semibold text-slate-800">{user && user.email}</div>
+              <span className={role === "admin" ? chip.blue : chip.slate}>
+                {ROLE_LABEL[role] || ""}
+              </span>
+            </div>
+          </div>
+          <button onClick={handleLogout} className={btn.secondary}>
+            Logout
+          </button>
         </div>
-
-        <button
-          onClick={handleLogout}
-          className="secondary-button"
-        >
-          Logout
-        </button>
       </div>
-    </div>
+    </header>
   );
 };
 

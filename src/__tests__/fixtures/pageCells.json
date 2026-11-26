@@ -1,0 +1,283 @@
+{
+ "bl": {
+  "MTDNo": {
+   "cell": [
+    546,
+    40,
+    757,
+    62
+   ],
+   "labelBottom": 40
+  },
+  "ShipmentRef": {
+   "cell": [
+    546,
+    63,
+    757,
+    85
+   ],
+   "labelBottom": 63
+  },
+  "Consignor": {
+   "cell": [
+    11,
+    50,
+    387,
+    133
+   ],
+   "labelBottom": 63.3
+  },
+  "Consignee": {
+   "cell": [
+    11,
+    134,
+    387,
+    217
+   ],
+   "labelBottom": 148.9
+  },
+  "NotifyParty": {
+   "cell": [
+    11,
+    217,
+    387,
+    300
+   ],
+   "labelBottom": 232.6
+  },
+  "PlaceOfAcceptance": {
+   "cell": [
+    11,
+    300,
+    199,
+    339
+   ],
+   "labelBottom": 313.1
+  },
+  "DateOfAcceptance": {
+   "cell": [
+    199,
+    300,
+    387,
+    339
+   ],
+   "labelBottom": 313.1
+  },
+  "PortOfLoading": {
+   "cell": [
+    11,
+    340,
+    199,
+    377
+   ],
+   "labelBottom": 351.5
+  },
+  "PortOfDischarge": {
+   "cell": [
+    199,
+    340,
+    387,
+    377
+   ],
+   "labelBottom": 353.4
+  },
+  "VesselVoyage": {
+   "cell": [
+    11,
+    378,
+    387,
+    417
+   ],
+   "labelBottom": 391.7
+  },
+  "PlaceOfDelivery": {
+   "cell": [
+    11,
+    417,
+    199,
+    455
+   ],
+   "labelBottom": 430.7
+  },
+  "DateOfDelivery": {
+   "cell": [
+    199,
+    417,
+    387,
+    455
+   ],
+   "labelBottom": 430.7
+  },
+  "ModeOfTransport": {
+   "cell": [
+    387,
+    417,
+    577,
+    455
+   ],
+   "labelBottom": 430.1
+  },
+  "Route": {
+   "cell": [
+    577,
+    417,
+    764,
+    455
+   ],
+   "labelBottom": 431.4
+  },
+  "ContainerNo": {
+   "cell": [
+    11,
+    456,
+    764,
+    829
+   ],
+   "labelBottom": 481.8
+  },
+  "Marks": {
+   "cell": [
+    11,
+    456,
+    764,
+    829
+   ],
+   "labelBottom": 481.8
+  },
+  "Description": {
+   "cell": [
+    11,
+    456,
+    764,
+    829
+   ],
+   "labelBottom": 481.8
+  },
+  "GrossWeight": {
+   "cell": [
+    11,
+    456,
+    764,
+    829
+   ],
+   "labelBottom": 481.8
+  },
+  "Measurement": {
+   "cell": [
+    11,
+    456,
+    764,
+    829
+   ],
+   "labelBottom": 481.8
+  },
+  "DeliveryAgent": {
+   "cell": [
+    11,
+    845,
+    387,
+    951
+   ],
+   "labelBottom": 858.9
+  },
+  "FreightAmount": {
+   "cell": [
+    388,
+    845,
+    531,
+    894
+   ],
+   "labelBottom": 857.0
+  },
+  "NumberOfBl": {
+   "cell": [
+    532,
+    844,
+    621,
+    893
+   ],
+   "labelBottom": 867.8
+  },
+  "PlaceAndDate": {
+   "cell": [
+    622,
+    844,
+    764,
+    893
+   ],
+   "labelBottom": 857.0
+  },
+  "FreightPayable": {
+   "cell": [
+    388,
+    894,
+    531,
+    951
+   ],
+   "labelBottom": 919.0
+  }
+ },
+ "attached": {
+  "MTDNo": {
+   "baseline": 87.6,
+   "minLeft": 88.3,
+   "maxRight": 755
+  },
+  "PortOfLoading": {
+   "baseline": 125.4,
+   "minLeft": 68.4,
+   "maxRight": 477.8
+  },
+  "PortOfDischarge": {
+   "baseline": 125.4,
+   "minLeft": 504.6,
+   "maxRight": 755
+  },
+  "attachedSheetMarks": {
+   "cell": [
+    38,
+    170,
+    295,
+    1050
+   ]
+  },
+  "attachedSheetDescription": {
+   "cell": [
+    295,
+    170,
+    756,
+    925
+   ]
+  },
+  "statics": [
+   {
+    "baseline": 68.4,
+    "between": [
+     659.4,
+     672.2
+    ]
+   },
+   {
+    "baseline": 68.4,
+    "between": [
+     685.6,
+     740
+    ]
+   }
+  ]
+ },
+ "signature": {
+  "bl": [
+   532,
+   894,
+   764,
+   1030
+  ],
+  "attached": [
+   295,
+   925,
+   756,
+   1050
+  ]
+ }
+}

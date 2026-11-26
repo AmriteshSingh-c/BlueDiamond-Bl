@@ -1,190 +1,197 @@
-import "./EditComponent.css";
-import { useState, useCallback } from "react";
-import React, { useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { useReactToPrint } from "react-to-print";
 import { UserAuth } from "../../context/AuthContext";
-import { messageOf, AppError } from "../../services/errors";
-import { findOwnJob, saveJob } from "../../services/jobs";
+import { ToastContainer, toast } from "react-toastify";
+import "react-toastify/dist/ReactToastify.css";
+import { AttachedPages, PageSurface, sheetsOf } from "../PagePreview/PagePreview";
+import { useTemplates } from "../../hooks/useTemplates";
+import { useSignature } from "../../hooks/useSignature";
+import {
+  EMPTY_FORM,
+  FIELDS,
+  FIELD_META,
+  PARTY_KEYS,
+  PRINTED_FIELDS,
+  SECTIONS,
+} from "../../templates/fields";
+import { PAGE_TITLES } from "../../templates/standard";
+import { AppError, messageOf } from "../../services/errors";
+import { findOwnJob, saveJob, searchOwnJobs, subscribeJob } from "../../services/jobs";
 import {
   laneIdFor,
   loadLane,
+  loadParties,
   recordLane,
   recordParties,
   suggestFromLane,
-  SUGGEST_KEYS,
+  suggestParties,
 } from "../../services/suggestions";
-import { ToastContainer, toast } from "react-toastify";
-import "react-toastify/dist/ReactToastify.css";
-import { ComponentToPrint } from "../ComponentToPrint/ComponentToPrint";
-import { AttachedSheet } from "../AttachedSheet/AttachedSheet";
+import { isSigned, normJob, PRINT_PAGE_STYLE } from "../../utils/jobs";
+
+const INPUT =
+  "w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200";
+const SEG = "rounded-md px-3 py-1.5 text-sm font-semibold transition-colors";
+const BLANK_SHEET = () => ({ id: Date.now() + Math.random(), marks: "", description: "" });
+const lines = (text) => String(text || "").split(/\r?\n/);
+
+// One labelled input / textarea. The label is linked to the control. Suggestions
+// (already filtered by the parent) drop down while the field has focus.
+const Field = ({ id, name, label, hint, multi, rows, value, onChange, onFocus, onBlur, suggestions = [], onPick }) => {
+  const common = {
+    id,
+    value,
+    className: INPUT,
+    onChange: (e) => onChange(name, e.target.value),
+    onFocus: () => onFocus(name),
+    onBlur: () => onBlur(name),
+    autoComplete: "off",
+  };
+  return (
+    <div className={`relative ${multi ? "sm:col-span-2" : ""}`}>
+      <label htmlFor={id} className="mb-1 block text-xs font-semibold text-slate-600">
+        {label}
+      </label>
+      {multi ? (
+        <textarea rows={rows || Math.min(multi, 5)} {...common} className={INPUT + " resize-y"} />
+      ) : (
+        <input type="text" {...common} />
+      )}
+      {suggestions.length > 0 && (
+        <ul
+          role="listbox"
+          aria-label={`Suggestions for ${label}`}
+          className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+        >
+          {suggestions.map((s) => (
+            <li
+              key={s.value}
+              role="option"
+              aria-selected="false"
+              // mousedown (not click) so the field keeps focus and the list does not vanish first
+              onMouseDown={(e) => {
+                e.preventDefault();
+                onPick(name, s.value);
+              }}
+              className="cursor-pointer px-3 py-1.5 text-sm hover:bg-blue-50"
+            >
+              <span className="block font-medium text-slate-800">{s.label}</span>
+              {s.sub && <span className="block truncate text-xs text-slate-500">{s.sub}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {hint && <p className="mt-0.5 text-[11px] text-slate-400">{hint}</p>}
+    </div>
+  );
+};
+
+const STAMPS = [
+  { value: "", label: "As printed", title: "Leave the pre-printed NON-NEGOTIABLE as it is" },
+  { value: "bl", label: "Bl Draft", title: "Cover it with BL DRAFT" },
+  { value: "original", label: "Original", title: "Cover it with ORIGINAL" },
+];
+
+// The form sections, without the attached-sheets section (it has its own card with several sheets).
+const FORM_SECTIONS = SECTIONS.filter((s) => s.id !== "attached");
+
 export const EditComponent = ({ selectedJobNo }) => {
-  const [Consignor, setConsignor] = useState("");
-  const [Consignee, setConsignee] = useState("");
-  const [NotifyParty, setNotifyParty] = useState("");
-  const [PlaceOfAcceptance, setPlaceOfAcceptance] = useState("");
-  const [DateOfAcceptance, setDateofAcceptance] = useState("");
-  const [PortOfLoading, setPlaceOfLoading] = useState("");
-  const [PortOfDischarge, setPlaceOfDischarge] = useState("");
-  const [VesselVoyage, setVesselVoyage] = useState("");
-  const [PlaceOfDelivery, setPlaceOfDelivery] = useState("");
-  const [DateOfDelivery, setDateOfDelivery] = useState("");
-  const [ModeOfTransport, setModeOfTransport] = useState("");
-  const [Route, setRoute] = useState("");
-  const [ContainerNo, setContainerNo] = useState("");
-  const [Marks, setMarks] = useState("");
-  const [Description, setDescription] = useState("");
-  const [GrossWeight, setGrossWeight] = useState("");
-  const [Measurement, setMeasurement] = useState("");
-  const [DeliveryAgent, setDeliveryAgent] = useState("");
-  const [FreightAmount, setFreightAmount] = useState("");
-  const [NumberOfBl, setNumberOfBl] = useState("");
-  const [PlaceAndDate, setPlaceAndDate] = useState("");
-  const [FreightPayable, setFreightPayable] = useState("");
-  const [MTDNo, setMTDNo] = useState("");
-  const [ShipmentRef, setShipmentRef] = useState("");
-  const [JobNo, setJobNO] = useState("");
-  const [hidden, setHidden] = useState(false);
+  const { user } = UserAuth();
+  const { templates, get: getTemplate } = useTemplates();
+  const signatureSrc = useSignature();
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [attachedSheets, setAttachedSheets] = useState([{ id: 1, marks: "", description: "" }]);
   const [typeText, setTypeText] = useState("");
-  const [sign, setSign] = useState(false);
+  const [templateId, setTemplateId] = useState("standard");
+  const [hidden, setHidden] = useState(false);
   const [showSignature, setShowSignature] = useState(true);
   const [showStamp, setShowStamp] = useState(true);
   const [text, setText] = useState("New");
-  const [attachedSheets, setAttachedSheets] = useState([
-    { id: 1, marks: "", description: "" },
-  ]);
-
-  const { user } = UserAuth();
-
-  const componentRef = useRef();
-  const attachedSheetsRef = useRef();
+  const [SearchText, setSearchText] = useState("");
+  const [results, setResults] = useState([]);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [loadedId, setLoadedId] = useState(null);
   const [loadedDoc, setLoadedDoc] = useState(null);
   const [lane, setLane] = useState({});
-  const [SearchText, setSearchText] = useState("");
+  const [parties, setParties] = useState([]);
+  const [focused, setFocused] = useState(null);
+  const [overflow, setOverflow] = useState({});
+  const [activeField, setActiveField] = useState(null);
+  const [activeSheet, setActiveSheet] = useState(0);
+  const [tab, setTab] = useState("bl");
 
-  const normalizeAttachedSheets = (value) => {
-    if (!Array.isArray(value) || value.length === 0) {
-      return [{ id: 1, marks: "", description: "" }];
-    }
+  const template = getTemplate(templateId);
+  const blRef = useRef();
+  const attachedRef = useRef();
+  const previewRef = useRef();
 
-    const normalized = value.map((sheet, index) => ({
-      id: sheet.id ?? `${Date.now()}-${index}`,
-      marks: sheet.marks ?? sheet.attachedSheetMarks ?? "",
-      description: sheet.description ?? sheet.attachedSheetDescription ?? "",
-    }));
+  const handlePrint = useReactToPrint({ content: () => blRef.current, pageStyle: PRINT_PAGE_STYLE });
+  const handlePrintAttached = useReactToPrint({
+    content: () => attachedRef.current,
+    pageStyle: PRINT_PAGE_STYLE,
+  });
 
-    const cleaned = normalized.filter(
-      (sheet, index) =>
-        index === 0 ||
-        sheet.marks.trim() ||
-        sheet.description.trim() ||
-        normalized.length === 1
-    );
+  const setField = useCallback((name, value) => setForm((prev) => ({ ...prev, [name]: value })), []);
 
-    return cleaned.length ? cleaned : [{ id: Date.now(), marks: "", description: "" }];
-  };
-
+  // ---------------------------------------------------------------- attached sheets
   const addAttachedSheet = () => {
-    // Keep every sheet that is already there (even a blank one) and add one more.
-    setAttachedSheets((prev) => [
-      ...(Array.isArray(prev) && prev.length ? prev : [{ id: 1, marks: "", description: "" }]),
-      { id: Date.now() + Math.random(), marks: "", description: "" },
-    ]);
+    // keep every sheet that is already there (even a blank one) and add one more
+    setAttachedSheets((prev) => [...(prev.length ? prev : [BLANK_SHEET()]), BLANK_SHEET()]);
   };
+  const updateAttachedSheet = (sheetId, field, value) =>
+    setAttachedSheets((prev) => prev.map((s) => (s.id === sheetId ? { ...s, [field]: value } : s)));
+  const removeAttachedSheet = (sheetId) =>
+    setAttachedSheets((prev) => (prev.length > 1 ? prev.filter((s) => s.id !== sheetId) : prev));
 
-  const updateAttachedSheet = (sheetId, field, value) => {
-    setAttachedSheets((prev) =>
-      prev.map((sheet) =>
-        sheet.id === sheetId ? { ...sheet, [field]: value } : sheet
-      )
-    );
-  };
-
-  const removeAttachedSheet = (sheetId) => {
-    setAttachedSheets((prev) => {
-      if (prev.length === 1) {
-        return prev;
-      }
-      return prev.filter((sheet) => sheet.id !== sheetId);
-    });
-  };
-
-  const openPrintableWindow = (node, title = "BlueDiamond BL") => {
-    if (!node) {
-      toast("Print preview is not available for this document yet.");
-      return;
-    }
-
-    const frame = document.createElement("iframe");
-    frame.style.position = "fixed";
-    frame.style.right = "0";
-    frame.style.bottom = "0";
-    frame.style.width = "0";
-    frame.style.height = "0";
-    frame.style.border = "0";
-    frame.style.opacity = "0";
-    document.body.appendChild(frame);
-
-    const clone = node.cloneNode(true);
-    const printMarkup = `
-      <!doctype html>
-      <html>
-        <head>
-          <title>${title}</title>
-          <style>
-            * { box-sizing: border-box; }
-            body { margin: 0; font-family: Arial, sans-serif; background: #fff; }
-            @page { size: A4 portrait; margin: 12mm; }
-            .print-shell { width: 100%; display: flex; justify-content: center; }
-            .print-shell > * { max-width: 100%; }
-          </style>
-        </head>
-        <body>
-          <div class="print-shell">${clone.outerHTML}</div>
-        </body>
-      </html>
-    `;
-
-    frame.srcdoc = printMarkup;
-    frame.onload = () => {
-      try {
-        frame.contentWindow?.focus();
-        frame.contentWindow?.print();
-      } finally {
-        setTimeout(() => {
-          document.body.removeChild(frame);
-        }, 900);
-      }
-    };
-  };
-
-  const handlePrint = () => {
-    openPrintableWindow(componentRef.current, "BlueDiamond BL Print Preview");
-  };
-
-  const handlePrintAttached = () => {
-    openPrintableWindow(attachedSheetsRef.current, "BlueDiamond Attached Sheets");
-  };
-  const handleHidden = () => {
-    if (hidden === false) {
-      setHidden(true);
-    } else {
-      setHidden(false);
-    }
-  };
-
-  // Suggestions come only from THIS person's earlier B/Ls for THIS exact
-  // consignor + consignee pair. The lane is cleared the moment the pair changes, so
-  // nothing from a previous pair can appear under a new one.
-  const laneId = laneIdFor(Consignor, Consignee);
+  // -------------------------------------------- the opened B/L stays live (e.g. it gets approved)
   useEffect(() => {
-    setLane({});
-    if (!laneId || !user?.uid) {
+    setLoadedDoc(null);
+    if (!loadedId) return undefined;
+    return subscribeJob(loadedId, setLoadedDoc, (err) =>
+      console.error("Could not watch the B/L:", err.message)
+    );
+  }, [loadedId]);
+
+  // -------------------------------------------- search: only this person's own B/Ls are asked for
+  useEffect(() => {
+    const q = SearchText.trim();
+    if (!q || !user?.uid) {
+      setResults([]);
       return undefined;
     }
     let live = true;
     const t = setTimeout(() => {
+      searchOwnJobs(user.uid, q)
+        .then((r) => live && setResults(r))
+        .catch(() => live && setResults([]));
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [SearchText, user?.uid]);
+
+  // -------------------------------------------- suggestions
+  useEffect(() => {
+    if (!user?.uid) return undefined;
+    let live = true;
+    loadParties(user.uid)
+      .then((p) => live && setParties(p))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [user?.uid]);
+
+  // History for THIS consignor + consignee pair only. It is cleared the moment the pair changes, so
+  // nothing from a previous pair can show up under a new one.
+  const laneId = laneIdFor(form.Consignor, form.Consignee);
+  useEffect(() => {
+    setLane({});
+    if (!laneId || !user?.uid) return undefined;
+    let live = true;
+    const t = setTimeout(() => {
       loadLane(user.uid, laneId)
-        .then((fields) => live && setLane(fields))
+        .then((f) => live && setLane(f))
         .catch(() => {});
     }, 350);
     return () => {
@@ -193,169 +200,201 @@ export const EditComponent = ({ selectedJobNo }) => {
     };
   }, [laneId, user?.uid]);
 
-  const fieldSuggestions = React.useMemo(
-    () =>
-      Object.fromEntries(
-        SUGGEST_KEYS.map((name) => [name, suggestFromLane(lane, name, "", 12)]).filter(
-          ([, values]) => values.length > 0
-        )
-      ),
-    [lane]
+  const suggestionsFor = (name) => {
+    if (focused !== name) return [];
+    if (PARTY_KEYS.includes(name)) {
+      return suggestParties(parties, form[name]).map((p) => ({
+        value: p.text,
+        label: p.name,
+        sub: lines(p.text).slice(1, 3).join(", "),
+      }));
+    }
+    if (!FIELD_META[name] || !FIELD_META[name].suggest) return [];
+    return suggestFromLane(lane, name, form[name]).map((v) => ({
+      value: v,
+      label: lines(v)[0],
+      sub: lines(v).slice(1, 3).join(", "),
+    }));
+  };
+
+  // -------------------------------------------- pages report text that cannot fit its box
+  const report = useCallback((key, label) => {
+    setOverflow((prev) => {
+      if ((prev[key] || null) === label) return prev;
+      const next = { ...prev };
+      if (label) next[key] = label;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const reportBl = useCallback((key, label) => report(`bl:${key}`, label), [report]);
+  const overflowing = [...new Set(Object.values(overflow))];
+
+  const printedAnywhere = (name) =>
+    ["bl", "attached"].some((k) => template.pages[k].fields && template.pages[k].fields[name]);
+  const notPrinted = PRINTED_FIELDS.filter((f) => form[f] && !printedAnywhere(f));
+
+  // The approval shown always reflects the stored document, never the form.
+  const signed =
+    !!loadedDoc && isSigned(loadedDoc) && normJob(loadedDoc.JobNo) === normJob(form.JobNo);
+
+  const jobView = useMemo(
+    () => ({
+      ...form,
+      attachedSheets,
+      attachedSheetMarks: attachedSheets[0]?.marks || "",
+      attachedSheetDescription: attachedSheets[0]?.description || "",
+    }),
+    [form, attachedSheets]
   );
 
-  const loadDraftByJobNo = useCallback(async (jobNo) => {
-    const normalizedJobNo = (jobNo || "").trim();
-    if (!normalizedJobNo || !user?.uid) {
-      return;
-    }
+  // -------------------------------------------- focus <-> highlight
+  const focusField = (name) => {
+    setActiveField(name);
+    if (name === "attachedSheetMarks" || name === "attachedSheetDescription") setTab("attached");
+    else if (template.pages.bl.fields && template.pages.bl.fields[name]) setTab("bl");
+  };
 
-    let curr = null;
-    try {
-      curr = await findOwnJob(user.uid, normalizedJobNo);
-    } catch (err) {
-      toast("Could not search: " + messageOf(err));
-      return;
+  // Clicking a spot on the page jumps to the input that fills it.
+  const pickFromPreview = (name, sheetIndex) => {
+    setActiveField(name);
+    let el = document.getElementById(`field-${name}`);
+    if (sheetIndex !== undefined && (name === "attachedSheetMarks" || name === "attachedSheetDescription")) {
+      const sheet = attachedSheets[sheetIndex];
+      if (sheet) {
+        setActiveSheet(sheetIndex);
+        el = document.getElementById(`sheet-${sheet.id}-${name === "attachedSheetMarks" ? "marks" : "description"}`);
+      }
     }
-
-    if (!curr) {
-      toast("No matching draft found for this job number.");
-      return;
+    if (el) {
+      el.focus();
+      if (el.scrollIntoView) el.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-    setLoadedId(curr._id);
-    setLoadedDoc(curr);
+  };
 
-    setConsignee(curr.Consignee ? curr.Consignee : "");
-    setConsignor(curr.Consignor ? curr.Consignor : "");
-    setNotifyParty(curr.NotifyParty ? curr.NotifyParty : "");
-    setPlaceOfAcceptance(curr.PlaceOfAcceptance ? curr.PlaceOfAcceptance : "");
-    setDateofAcceptance(curr.DateOfAcceptance ? curr.DateOfAcceptance : "");
-    setPlaceOfLoading(curr.PortOfLoading ? curr.PortOfLoading : "");
-    setPlaceOfDischarge(curr.PortOfDischarge ? curr.PortOfDischarge : "");
-    setVesselVoyage(curr.VesselVoyage ? curr.VesselVoyage : "");
-    setPlaceOfDelivery(curr.PlaceOfDelivery ? curr.PlaceOfDelivery : "");
-    setDateOfDelivery(curr.DateOfDelivery ? curr.DateOfDelivery : "");
-    setModeOfTransport(curr.ModeOfTransport ? curr.ModeOfTransport : "");
-    setRoute(curr.Route ? curr.Route : "");
-    setContainerNo(curr.ContainerNo ? curr.ContainerNo : "");
-    setMarks(curr.Marks ? curr.Marks : "");
-    setDescription(curr.Description ? curr.Description : "");
-    setGrossWeight(curr.GrossWeight ? curr.GrossWeight : "");
-    setMeasurement(curr.Measurement ? curr.Measurement : "");
-    setDeliveryAgent(curr.DeliveryAgent ? curr.DeliveryAgent : "");
-    setFreightAmount(curr.FreightAmount ? curr.FreightAmount : "");
-    setNumberOfBl(curr.NumberOfBl ? curr.NumberOfBl : "");
-    setPlaceAndDate(curr.PlaceAndDate ? curr.PlaceAndDate : "");
-    setFreightPayable(curr.FreightPayable ? curr.FreightPayable : "");
-    setMTDNo(curr.MTDNo ? curr.MTDNo : "");
-    setShipmentRef(curr.ShipmentRef ? curr.ShipmentRef : "");
-    setJobNO(curr.JobNo ? curr.JobNo : "");
-    setSign(curr.sign ? curr.sign : "false");
-    setShowSignature(curr.showSignature !== undefined ? curr.showSignature : true);
-    setShowStamp(curr.showStamp !== undefined ? curr.showStamp : true);
-    setTypeText(curr.typeText ? curr.typeText : "");
+  // Keep the field being edited in view inside the (scrollable) preview.
+  useEffect(() => {
+    const box = previewRef.current;
+    if (!box || !activeField || !box.scrollTo) return;
+    const el = box.querySelector(`[data-page="${tab}"] [data-overlay="${activeField}"]`);
+    if (!el) return;
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < b.top + 80 || r.bottom > b.bottom - 20) {
+      box.scrollTo({ top: box.scrollTop + r.top - b.top - b.height / 3, behavior: "smooth" });
+    }
+  }, [activeField, tab]);
+
+  // -------------------------------------------- open a B/L
+  const openJob = useCallback((found) => {
+    const next = { ...EMPTY_FORM };
+    FIELDS.forEach((f) => {
+      if (found[f]) next[f] = found[f];
+    });
+    setForm(next);
     setAttachedSheets(
-      Array.isArray(curr.attachedSheets) && curr.attachedSheets.length
-        ? normalizeAttachedSheets(curr.attachedSheets)
+      Array.isArray(found.attachedSheets) && found.attachedSheets.length
+        ? found.attachedSheets.map((s, i) => ({
+            id: s.id ?? `${Date.now()}-${i}`,
+            marks: s.marks ?? "",
+            description: s.description ?? "",
+          }))
         : [
             {
               id: 1,
-              marks: curr.attachedSheetMarks ? curr.attachedSheetMarks : "",
-              description: curr.attachedSheetDescription
-                ? curr.attachedSheetDescription
-                : "",
+              marks: found.attachedSheetMarks || "",
+              description: found.attachedSheetDescription || "",
             },
           ]
     );
+    setTypeText(found.typeText || "");
+    setTemplateId(found.templateId || "standard");
+    setShowSignature(found.showSignature !== undefined ? found.showSignature : true);
+    setShowStamp(found.showStamp !== undefined ? found.showStamp : true);
+    setLoadedId(found._id);
+    setLoadedDoc(found);
+    setSearchOpen(false);
     setText("Edit");
     toast("Fetched Sucessfully");
-  }, [user?.uid]);
+  }, []);
 
+  const loadDraftByJobNo = useCallback(
+    async (jobNo) => {
+      const q = (jobNo || "").trim();
+      if (!q || !user?.uid) return;
+      let found = null;
+      try {
+        found = await findOwnJob(user.uid, q);
+      } catch (err) {
+        toast("Could not search: " + messageOf(err));
+        return;
+      }
+      if (!found) {
+        toast("No matching draft found for this job number.");
+        return;
+      }
+      openJob(found);
+    },
+    [user?.uid, openJob]
+  );
+
+  // A revision alert opens its job here.
   useEffect(() => {
     if (selectedJobNo) {
       setSearchText(selectedJobNo);
       loadDraftByJobNo(selectedJobNo);
     }
   }, [selectedJobNo, loadDraftByJobNo]);
-  const handleBl = () => {
-    setTypeText("bl");
-  };
 
-  const handleOriginal = () => {
-    setTypeText("original");
-  };
-  const handleNegotiable = () => {
-    setTypeText("");
-  };
-
-  const handleSubmit = () => {
-    loadDraftByJobNo(SearchText);
-  };
+  // -------------------------------------------- save
   const handleSave = async () => {
-    const normalizedAttachedSheets = normalizeAttachedSheets(attachedSheets)
-      .filter((sheet, index, list) => {
-        const hasContent = Boolean(sheet.marks?.trim() || sheet.description?.trim());
-        return hasContent || index === 0 || list.length === 1;
-      })
-      .map((sheet) => ({
-        ...sheet,
-        marks: sheet.marks || "",
-        description: sheet.description || "",
-      }));
-
-    const content = {
-      Consignee: Consignee,
-      Consignor: Consignor,
-      NotifyParty: NotifyParty,
-      PlaceOfAcceptance: PlaceOfAcceptance,
-      DateOfAcceptance: DateOfAcceptance,
-      PortOfLoading: PortOfLoading,
-      PortOfDischarge: PortOfDischarge,
-      VesselVoyage: VesselVoyage,
-      PlaceOfDelivery: PlaceOfDelivery,
-      DateOfDelivery: DateOfDelivery,
-      ModeOfTransport: ModeOfTransport,
-      Route: Route,
-      ContainerNo: ContainerNo,
-      Marks: Marks,
-      Description: Description,
-      GrossWeight: GrossWeight,
-      Measurement: Measurement,
-      DeliveryAgent: DeliveryAgent,
-      FreightAmount: FreightAmount,
-      NumberOfBl: NumberOfBl,
-      PlaceAndDate: PlaceAndDate,
-      FreightPayable: FreightPayable,
-      MTDNo: MTDNo,
-      ShipmentRef: ShipmentRef,
-      JobNo: JobNo,
-      showSignature: showSignature,
-      showStamp: showStamp,
-      typeText: typeText,
-      attachedSheets: normalizedAttachedSheets,
-      attachedSheetDescription:
-        normalizedAttachedSheets[0]?.description || "",
-      attachedSheetMarks: normalizedAttachedSheets[0]?.marks || "",
-    };
-
+    const sheets = attachedSheets.filter(
+      (s, i, list) => i === 0 || list.length === 1 || (s.marks || "").trim() || (s.description || "").trim()
+    );
+    const content = { ...form };
+    Object.assign(content, {
+      attachedSheets: sheets.map((s) => ({ id: s.id, marks: s.marks || "", description: s.description || "" })),
+      attachedSheetMarks: sheets[0]?.marks || "",
+      attachedSheetDescription: sheets[0]?.description || "",
+      showSignature,
+      showStamp,
+      typeText,
+      templateId,
+    });
     try {
       const { id } = await saveJob(user, content, { loadedId });
       setLoadedId(id);
       // once saved the document is back with the admin: the "changes requested" banner goes away
-      setLoadedDoc((doc) => (doc && doc.status === "revision_requested" ? { ...doc, status: "pending" } : doc));
+      setLoadedDoc((d) => (d && d.status === "revision_requested" ? { ...d, status: "pending" } : d));
       setText("Edit");
       toast("Saved SuccessFully");
-      // Remember the values for next time. Best effort: a failure here never
-      // affects the save itself.
+      // Remember the values for next time. Best effort: a failure here never affects the save.
+      const pair = laneIdFor(form.Consignor, form.Consignee);
       Promise.all([recordLane(user.uid, content, id), recordParties(user.uid, content, id)])
-        .then(() => (laneId ? loadLane(user.uid, laneId).then(setLane) : null))
+        .then(() => (pair ? loadLane(user.uid, pair).then(setLane) : null))
+        .then(() => loadParties(user.uid).then(setParties))
         .catch((err) => console.warn("Could not update suggestions:", err.message));
     } catch (err) {
       toast.error(err instanceof AppError ? err.message : "Could not save: " + messageOf(err));
     }
   };
 
+  const handleSearch = (e) => {
+    if (e) e.preventDefault();
+    if (!SearchText.trim()) {
+      toast("Enter a Job No to search");
+      return;
+    }
+    loadDraftByJobNo(SearchText);
+  };
+
+  const activeLabel = activeField
+    ? (SECTIONS.flatMap((s) => s.fields).find((f) => f.key === activeField) || {}).label
+    : null;
+  const sheetCount = attachedSheets.length;
+
   return (
-    <div className="space-y-6 pb-8">
+    <div className="space-y-4 pb-8 text-slate-800">
       <ToastContainer
         position="top-center"
         autoClose={5000}
@@ -369,588 +408,326 @@ export const EditComponent = ({ selectedJobNo }) => {
         theme="dark"
       />
 
-      <div className="flex flex-col gap-6 xl:flex-row">
-        <div className="panel flex-1 overflow-hidden">
-          {loadedDoc?.status === "revision_requested" && (
-            <div role="status" className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              <p className="font-semibold">Changes requested by the admin</p>
-              {loadedDoc.revisionComment && <p className="mt-1">{loadedDoc.revisionComment}</p>}
-              <p className="mt-1 text-xs text-amber-800">Save the B/L again to send it back for approval.</p>
-            </div>
+      {/* Toolbar: find a B/L, pick a layout, save */}
+      <div className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-slate-200 bg-white/95 px-4 py-2 shadow-sm backdrop-blur">
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-xl font-bold text-slate-900">HOUSE B/L</h2>
+          <span
+            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+              text === "Edit" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+            }`}
+          >
+            {text} B/L
+          </span>
+          {signed && (
+            <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800">
+              Signed · locked
+            </span>
           )}
-          <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <h2 className="text-3xl font-bold text-slate-900">HOUSE B/L</h2>
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-                <label className="text-sm font-medium text-slate-600">Search JOB NO</label>
-                <input
-                  type="text"
-                  name="searchtext"
-                  className="w-36 border-0 bg-transparent text-slate-800 outline-none placeholder:text-slate-400"
-                  placeholder="Job no"
-                  value={SearchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                ></input>
-              </div>
-              <button
-                type="button"
-                onClick={handleSubmit}
-                className="primary-button"
-              >
-                Search
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="secondary-button"
-              >
-                Save
-              </button>
-            </div>
-          </div>
-
-          <div className="mb-6 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-center">
-            <h3 className="text-2xl font-bold text-slate-900">{text} B/L</h3>
-          </div>
-
-          <div className="space-y-5">
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <label className="mb-2 block text-sm font-semibold text-slate-700">Job NO</label>
-              <input
-                type="text"
-                className="input-field"
-                value={JobNo}
-                onChange={(e) => {
-                  setJobNO(e.target.value);
-                }}
-              ></input>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <label className="mb-2 block text-sm font-semibold text-slate-700">Consignor</label>
-              <input
-                type="text"
-                className="input-field"
-                value={Consignor}
-                onChange={(e) => {
-                  setConsignor(e.target.value);
-                }}
-              ></input>
-              <p className="mt-2 text-xs text-slate-500">
-                Saved suggestions are kept only for this consignor profile.
-              </p>
-            </div>
-
-            <div className="grid gap-4 lg:grid-cols-2">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Consignee</label>
-                <textarea
-                  rows="5"
-                  className="input-field min-h-[130px]"
-                  value={Consignee}
-                  onChange={(e) => {
-                    setConsignee(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Notify party</label>
-                <textarea
-                  rows="5"
-                  className="input-field min-h-[130px]"
-                  value={NotifyParty}
-                  onChange={(e) => {
-                    setNotifyParty(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-            </div>
-
-            <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-              <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">MTD NO</label>
-                  <input
-                    type="text"
-                    className="input-field"
-                    value={MTDNo}
-                    onChange={(e) => {
-                      setMTDNo(e.target.value);
-                    }}
-                  ></input>
-                </div>
-                <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">Shipment reference</label>
-                  <input
-                    type="text"
-                    className="input-field"
-                    value={ShipmentRef}
-                    onChange={(e) => {
-                      setShipmentRef(e.target.value);
-                    }}
-                  ></input>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Place of Acceptance</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={PlaceOfAcceptance}
-                  onChange={(e) => {
-                    setPlaceOfAcceptance(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Date of Acceptance</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={DateOfAcceptance}
-                  onChange={(e) => {
-                    setDateofAcceptance(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Port of Loading</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={PortOfLoading}
-                  list="port-of-loading-suggestions"
-                  onChange={(e) => {
-                    setPlaceOfLoading(e.target.value);
-                  }}
-                ></input>
-                {fieldSuggestions.PortOfLoading && (
-                  <datalist id="port-of-loading-suggestions">
-                    {fieldSuggestions.PortOfLoading.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Port of Discharge</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={PortOfDischarge}
-                  list="port-of-discharge-suggestions"
-                  onChange={(e) => {
-                    setPlaceOfDischarge(e.target.value);
-                  }}
-                ></input>
-                {fieldSuggestions.PortOfDischarge && (
-                  <datalist id="port-of-discharge-suggestions">
-                    {fieldSuggestions.PortOfDischarge.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Vessel & Voyage Np.</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={VesselVoyage}
-                  list="vessel-voyage-suggestions"
-                  onChange={(e) => {
-                    setVesselVoyage(e.target.value);
-                  }}
-                ></input>
-                {fieldSuggestions.VesselVoyage && (
-                  <datalist id="vessel-voyage-suggestions">
-                    {fieldSuggestions.VesselVoyage.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Place of Delivery</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={PlaceOfDelivery}
-                  list="place-of-delivery-suggestions"
-                  onChange={(e) => {
-                    setPlaceOfDelivery(e.target.value);
-                  }}
-                ></input>
-                {fieldSuggestions.PlaceOfDelivery && (
-                  <datalist id="place-of-delivery-suggestions">
-                    {fieldSuggestions.PlaceOfDelivery.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Date or Period of Delivery</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={DateOfDelivery}
-                  onChange={(e) => {
-                    setDateOfDelivery(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Modes means of transport</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={ModeOfTransport}
-                  list="mode-of-transport-suggestions"
-                  onChange={(e) => {
-                    setModeOfTransport(e.target.value);
-                  }}
-                ></input>
-                {fieldSuggestions.ModeOfTransport && (
-                  <datalist id="mode-of-transport-suggestions">
-                    {fieldSuggestions.ModeOfTransport.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <label className="mb-2 block text-sm font-semibold text-slate-700">Route/place of transhipment</label>
-              <input
-                type="text"
-                className="input-field"
-                value={Route}
-                list="route-suggestions"
-                onChange={(e) => {
-                  setRoute(e.target.value);
-                }}
-              ></input>
-              {fieldSuggestions.Route && (
-                <datalist id="route-suggestions">
-                  {fieldSuggestions.Route.map((value) => (
-                    <option key={value} value={value} />
-                  ))}
-                </datalist>
-              )}
-            </div>
-
-            <div className="grid gap-4 xl:grid-cols-3">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Container No.(s)</label>
-                <textarea
-                  rows="8"
-                  className="input-field min-h-[160px]"
-                  value={ContainerNo}
-                  onChange={(e) => {
-                    setContainerNo(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Marks and Numbers</label>
-                <textarea
-                  rows="8"
-                  className="input-field min-h-[160px]"
-                  value={Marks}
-                  onChange={(e) => {
-                    setMarks(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Number of Packages / description</label>
-                <textarea
-                  rows="8"
-                  className="input-field min-h-[160px]"
-                  value={Description}
-                  onChange={(e) => {
-                    setDescription(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-            </div>
-
-            <div className="grid gap-4 xl:grid-cols-3">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Gross Weight</label>
-                <textarea
-                  rows="5"
-                  className="input-field min-h-[110px]"
-                  value={GrossWeight}
-                  onChange={(e) => {
-                    setGrossWeight(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Measurement</label>
-                <textarea
-                  rows="5"
-                  className="input-field min-h-[110px]"
-                  value={Measurement}
-                  onChange={(e) => {
-                    setMeasurement(e.target.value);
-                  }}
-                ></textarea>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Delivery agent</label>
-                <textarea
-                  rows="5"
-                  className="input-field min-h-[110px]"
-                  value={DeliveryAgent}
-                  list="delivery-agent-suggestions"
-                  onChange={(e) => {
-                    setDeliveryAgent(e.target.value);
-                  }}
-                ></textarea>
-                {fieldSuggestions.DeliveryAgent && (
-                  <datalist id="delivery-agent-suggestions">
-                    {fieldSuggestions.DeliveryAgent.map((value) => (
-                      <option key={value} value={value} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-            </div>
-
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Freight amount</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={FreightAmount}
-                  onChange={(e) => {
-                    setFreightAmount(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Original BL/Mtd(s)</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={NumberOfBl}
-                  onChange={(e) => {
-                    setNumberOfBl(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Place and date of issue</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={PlaceAndDate}
-                  onChange={(e) => {
-                    setPlaceAndDate(e.target.value);
-                  }}
-                ></input>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                <label className="mb-2 block text-sm font-semibold text-slate-700">Freight payable</label>
-                <input
-                  type="text"
-                  className="input-field"
-                  value={FreightPayable}
-                  onChange={(e) => {
-                    setFreightPayable(e.target.value);
-                  }}
-                ></input>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
-                    Attached sheets
-                  </p>
-                  <h4 className="mt-1 text-xl font-bold text-slate-900">
-                    Additional document pages
-                  </h4>
-                </div>
-                <button type="button" onClick={addAttachedSheet} className="primary-button">
-                  Add sheet
-                </button>
-              </div>
-
-              <div className="space-y-4">
-                {attachedSheets.map((sheet, index) => (
-                  <div key={sheet.id} className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <span className="text-sm font-semibold uppercase tracking-[0.15em] text-slate-500">
-                        Sheet {index + 1}
-                      </span>
-                      {attachedSheets.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeAttachedSheet(sheet.id)}
-                          className="secondary-button !px-3 !py-2 text-xs"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid gap-4 xl:grid-cols-2">
-                      <div>
-                        <label className="mb-2 block text-sm font-semibold text-slate-700">
-                          Attached marks
-                        </label>
-                        <textarea
-                          rows="7"
-                          className="input-field min-h-[150px]"
-                          value={sheet.marks}
-                          onChange={(e) =>
-                            updateAttachedSheet(sheet.id, "marks", e.target.value)
-                          }
-                        ></textarea>
-                      </div>
-                      <div>
-                        <label className="mb-2 block text-sm font-semibold text-slate-700">
-                          Attached description
-                        </label>
-                        <textarea
-                          rows="7"
-                          className="input-field min-h-[150px]"
-                          value={sheet.description}
-                          onChange={(e) =>
-                            updateAttachedSheet(
-                              sheet.id,
-                              "description",
-                              e.target.value
-                            )
-                          }
-                        ></textarea>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
         </div>
 
-        <div className="w-full xl:max-w-[440px]">
-          <div className="panel sticky top-6">
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-xl font-bold text-slate-900">Live preview</h3>
-              <div className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-semibold uppercase tracking-[0.15em] text-emerald-700">
-                Live
-              </div>
-            </div>
+        <form onSubmit={handleSearch} className="relative flex items-center gap-2">
+          <label htmlFor="search-job" className="text-sm font-semibold">
+            Search JOB NO
+          </label>
+          <div className="relative">
+            <input
+              id="search-job"
+              type="text"
+              name="searchtext"
+              autoComplete="off"
+              className={INPUT + " !w-44"}
+              value={SearchText}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                setSearchOpen(true);
+              }}
+              onFocus={() => setSearchOpen(true)}
+              onBlur={() => setSearchOpen(false)}
+            />
+            {searchOpen && results.length > 0 && (
+              <ul
+                role="listbox"
+                aria-label="Your matching B/Ls"
+                className="absolute left-0 z-30 mt-1 max-h-60 w-64 overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+              >
+                {results.map((r) => (
+                  <li
+                    key={r._id}
+                    role="option"
+                    aria-selected="false"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setSearchText(r.JobNo);
+                      openJob(r);
+                    }}
+                    className="cursor-pointer px-3 py-1.5 text-sm hover:bg-blue-50"
+                  >
+                    <span className="font-medium text-slate-800">{r.JobNo}</span>
+                    <span className="block truncate text-xs text-slate-500">{lines(r.Consignor)[0]}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <button type="submit" className="secondary-button">
+            Search
+          </button>
+        </form>
 
-            <div className="overflow-auto rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              <div className="mx-auto w-[300px] origin-top scale-[0.82] sm:scale-100">
-                <ComponentToPrint
-                  Consignee={Consignee}
-                  Consignor={Consignor}
-                  NotifyParty={NotifyParty}
-                  PlaceOfAcceptance={PlaceOfAcceptance}
-                  DateOfAcceptance={DateOfAcceptance}
-                  PortOfLoading={PortOfLoading}
-                  PortOfDischarge={PortOfDischarge}
-                  VesselVoyage={VesselVoyage}
-                  PlaceOfDelivery={PlaceOfDelivery}
-                  DateOfDelivery={DateOfDelivery}
-                  ModeOfTransport={ModeOfTransport}
-                  Route={Route}
-                  ContainerNo={ContainerNo}
-                  Marks={Marks}
-                  Description={Description}
-                  GrossWeight={GrossWeight}
-                  Measurement={Measurement}
-                  DeliveryAgent={DeliveryAgent}
-                  FreightAmount={FreightAmount}
-                  NumberOfBl={NumberOfBl}
-                  PlaceAndDate={PlaceAndDate}
-                  FreightPayable={FreightPayable}
-                  MTDNo={MTDNo}
-                  ShipmentRef={ShipmentRef}
-                  JobNo={JobNo}
-                  hidden={hidden}
-                  sign={sign}
-                  showSignature={showSignature}
-                  showStamp={showStamp}
-                  typeText={typeText}
-                  ref={componentRef}
-                />
-              </div>
-            </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor="layout" className="text-sm font-semibold">
+            Layout
+          </label>
+          <select
+            id="layout"
+            value={templateId}
+            onChange={(e) => setTemplateId(e.target.value)}
+            className={INPUT + " !w-48"}
+          >
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
 
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button onClick={handlePrint} className="primary-button">
-                Print
+        <div className="ml-auto">
+          <button type="button" onClick={handleSave} className="primary-button px-6">
+            Save
+          </button>
+        </div>
+      </div>
+
+      {loadedDoc?.status === "revision_requested" && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-semibold">Changes requested by the admin</p>
+          {loadedDoc.revisionComment && <p className="mt-1">{loadedDoc.revisionComment}</p>}
+          <p className="mt-1 text-xs text-amber-800">Save the B/L again to send it back for approval.</p>
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(340px,460px)_minmax(0,1fr)]">
+        {/* ---- form ---- */}
+        <div className="space-y-3">
+          {FORM_SECTIONS.map((section) => (
+            <fieldset key={section.id} className="panel !p-3">
+              <legend className="px-1 text-xs font-bold uppercase tracking-wide text-slate-500">
+                {section.title}
+              </legend>
+              {section.note && <p className="mb-2 text-xs text-slate-500">{section.note}</p>}
+              <div className="grid gap-x-3 gap-y-2 sm:grid-cols-2">
+                {section.fields.map((f) => (
+                  <Field
+                    key={f.key}
+                    id={`field-${f.key}`}
+                    name={f.key}
+                    label={f.label}
+                    hint={f.hint}
+                    multi={f.multi}
+                    value={form[f.key]}
+                    onChange={setField}
+                    onFocus={(n) => {
+                      setFocused(n);
+                      focusField(n);
+                    }}
+                    onBlur={() => setFocused(null)}
+                    suggestions={suggestionsFor(f.key)}
+                    onPick={setField}
+                  />
+                ))}
+              </div>
+            </fieldset>
+          ))}
+
+          <fieldset className="panel !p-3">
+            <legend className="px-1 text-xs font-bold uppercase tracking-wide text-slate-500">
+              Attached sheets ({sheetCount})
+            </legend>
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs text-slate-500">Extra pages for marks and descriptions that do not fit on the B/L.</p>
+              <button type="button" onClick={addAttachedSheet} className="primary-button !px-3 !py-1.5">
+                Add sheet
               </button>
-              <button onClick={handleHidden} className="secondary-button">
+            </div>
+            <div className="space-y-3">
+              {attachedSheets.map((sheet, index) => (
+                <div key={sheet.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h4 className="text-sm font-bold text-slate-800">Sheet {index + 1}</h4>
+                    {attachedSheets.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => removeAttachedSheet(sheet.id)}
+                        className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid gap-2">
+                    {[
+                      ["marks", "Attached marks", "attachedSheetMarks"],
+                      ["description", "Attached description", "attachedSheetDescription"],
+                    ].map(([key, label, fieldName]) => (
+                      <div key={key}>
+                        <label htmlFor={`sheet-${sheet.id}-${key}`} className="mb-1 block text-xs font-semibold text-slate-600">
+                          {label}
+                        </label>
+                        <textarea
+                          id={`sheet-${sheet.id}-${key}`}
+                          rows={4}
+                          className={INPUT + " resize-y"}
+                          value={sheet[key]}
+                          onChange={(e) => updateAttachedSheet(sheet.id, key, e.target.value)}
+                          onFocus={() => {
+                            setActiveSheet(index);
+                            setActiveField(fieldName);
+                            setTab("attached");
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </fieldset>
+        </div>
+
+        {/* ---- live preview ---- */}
+        <div
+          ref={previewRef}
+          className="min-w-0 lg:sticky lg:top-[64px] lg:max-h-[calc(100vh-76px)] lg:self-start lg:overflow-y-auto"
+        >
+          <div className="panel !p-3">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <div className="flex rounded-md bg-slate-100 p-0.5" role="tablist">
+                {[
+                  ["bl", PAGE_TITLES.bl],
+                  ["attached", `${PAGE_TITLES.attached}s (${sheetCount})`],
+                ].map(([k, label]) => (
+                  <button
+                    key={k}
+                    role="tab"
+                    aria-selected={tab === k}
+                    onClick={() => setTab(k)}
+                    className={`${SEG} ${tab === k ? "bg-white shadow text-slate-900" : "text-slate-500"}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex rounded-md bg-slate-100 p-0.5" aria-label="Stamp">
+                {STAMPS.map((s) => (
+                  <button
+                    key={s.label}
+                    title={s.title}
+                    aria-pressed={typeText === s.value}
+                    onClick={() => setTypeText(s.value)}
+                    className={`${SEG} ${typeText === s.value ? "bg-white shadow text-slate-900" : "text-slate-500"}`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={() => setHidden((h) => !h)}
+                title="Hide the printed form so only the text prints (for pre-printed paper)"
+                className="secondary-button !px-3 !py-1.5"
+              >
                 {hidden ? "Show" : "Hide"}
               </button>
-              <button onClick={handleOriginal} className="secondary-button">
-                Original
-              </button>
-              <button onClick={handleBl} className="secondary-button">
-                BL Draft
-              </button>
-              <button onClick={handleNegotiable} className="secondary-button">
-                Negotiable
-              </button>
               <button
-                type="button"
-                onClick={() => setShowSignature((prev) => !prev)}
-                className="secondary-button"
+                onClick={() => setShowSignature((v) => !v)}
+                title="Show or hide the signature on an approved B/L"
+                className="secondary-button !px-3 !py-1.5"
               >
                 {showSignature ? "Hide sign" : "Show sign"}
               </button>
               <button
-                type="button"
-                onClick={() => setShowStamp((prev) => !prev)}
-                className="secondary-button"
+                onClick={() => setShowStamp((v) => !v)}
+                title="Show or hide the Approved stamp on an approved B/L"
+                className="secondary-button !px-3 !py-1.5"
               >
                 {showStamp ? "Hide stamp" : "Show stamp"}
               </button>
+              <button
+                onClick={tab === "bl" ? handlePrint : handlePrintAttached}
+                className="primary-button ml-auto !px-4 !py-1.5"
+              >
+                Print
+              </button>
             </div>
 
-            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              <div className="mb-3 flex items-center justify-between">
-                <h4 className="text-lg font-bold text-slate-900">
-                  Attached sheets ({attachedSheets.length})
-                </h4>
-                <button onClick={handlePrintAttached} className="primary-button">
-                  Print
-                </button>
-              </div>
+            <p className="mb-2 text-xs text-slate-500">
+              {activeLabel ? (
+                <>Editing “{activeLabel}” — highlighted on the page.</>
+              ) : (
+                <>Click a spot on the page to edit what prints there.</>
+              )}{" "}
+              Printing: {tab === "bl" ? PAGE_TITLES.bl : `${PAGE_TITLES.attached}s`}.
+            </p>
 
+            {overflowing.length > 0 && (
               <div
-                ref={attachedSheetsRef}
-                className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white p-2"
+                role="alert"
+                className="mb-2 rounded-md border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700"
               >
-                {attachedSheets.map((sheet, index) => (
-                  <AttachedSheet
-                    key={sheet.id}
-                    attachedSheetDescription={sheet.description}
-                    attachedSheetMarks={sheet.marks}
-                    MTDNo={MTDNo}
-                    PortOfLoading={PortOfLoading}
-                    PortOfDischarge={PortOfDischarge}
-                    sign={sign}
-                    showSignature={showSignature}
-                    showStamp={showStamp}
-                    sheetNumber={index + 1}
-                    sheetTotal={attachedSheets.length}
-                  />
-                ))}
+                Too much text to fit when printed: {overflowing.join(", ")}.
+                Shorten it or move it to an attached sheet.
+              </div>
+            )}
+            {notPrinted.length > 0 && (
+              <div className="mb-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-800">
+                This layout does not print: {notPrinted.join(", ")}.
+              </div>
+            )}
+
+            <div
+              data-page="bl"
+              style={tab === "bl" ? undefined : { height: 0, overflow: "hidden", visibility: "hidden" }}
+            >
+              <div className="overflow-hidden rounded border border-slate-300">
+                <PageSurface
+                  ref={blRef}
+                  page={template.pages.bl}
+                  values={form}
+                  hidden={hidden}
+                  typeText={typeText}
+                  signed={signed}
+                  showSignature={showSignature}
+                  showStamp={showStamp}
+                  signatureSrc={signatureSrc}
+                  report={reportBl}
+                  activeField={tab === "bl" ? activeField : null}
+                  onPick={pickFromPreview}
+                />
+              </div>
+            </div>
+            <div
+              data-page="attached"
+              style={tab === "attached" ? undefined : { height: 0, overflow: "hidden", visibility: "hidden" }}
+            >
+              <div className="overflow-hidden rounded border border-slate-300">
+                <AttachedPages
+                  ref={attachedRef}
+                  page={template.pages.attached}
+                  job={jobView}
+                  sheets={sheetsOf(jobView)}
+                  hidden={hidden}
+                  signed={signed}
+                  showSignature={showSignature}
+                  showStamp={showStamp}
+                  signatureSrc={signatureSrc}
+                  report={report}
+                  activeField={tab === "attached" ? activeField : null}
+                  activeSheet={activeSheet}
+                  onPick={pickFromPreview}
+                />
               </div>
             </div>
           </div>

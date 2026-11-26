@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { UserAuth } from '../context/AuthContext';
 import { homeFor } from '../config/roles';
+import Brand from './Brand';
+import { btn, card, input, label } from './ui';
 
 const friendlyError = (e) => {
   switch (e && e.code) {
@@ -62,70 +64,53 @@ const Signin = () => {
   };
 
   return (
-    <div className="mx-auto flex min-h-[70vh] max-w-5xl items-center justify-center px-4 py-8">
-      <div className="grid w-full max-w-4xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-lg shadow-slate-200/60 lg:grid-cols-[1.1fr_0.9fr]">
-        <div className="flex flex-col justify-between bg-gradient-to-br from-blue-700 via-blue-800 to-sky-900 p-8 text-white">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-blue-100">
-              Workflow Portal
-            </p>
-            <h2 className="mt-4 text-3xl font-bold leading-tight">BlueDiamond BL</h2>
-            <p className="mt-4 max-w-md text-sm text-blue-100/90">
-              Manage shipping drafts, review unsigned jobs, and keep document workflows organized from one secure workspace.
-            </p>
-          </div>
-
-          <div className="mt-8 rounded-2xl border border-white/15 bg-white/5 p-4 backdrop-blur-sm">
-            <p className="text-xs uppercase tracking-[0.2em] text-blue-100">Operations</p>
-            <p className="mt-2 text-lg font-semibold">Simple access. Clear actions. Better visibility.</p>
-          </div>
+    <div className='flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-100 via-white to-blue-50 p-4'>
+      <div className='w-full max-w-md'>
+        <div className='mb-6 flex justify-center'>
+          <Brand size='lg' tagline />
         </div>
-
-        <div className="p-8 sm:p-10">
-          <div className="mb-8">
-            <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-500">
-              Welcome back
-            </p>
-            <h3 className="mt-2 text-3xl font-bold text-slate-900">Sign in</h3>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-5">
-            <div className="space-y-2">
-              <label htmlFor="signin-email" className="block text-sm font-medium text-slate-700">Email Address</label>
+        <div className={`${card} p-7`}>
+          <h1 className='text-xl font-bold text-slate-900'>Sign in</h1>
+          <p className='mt-1 text-sm text-slate-500'>
+            Use your work account to manage House B/Ls.
+          </p>
+          <form onSubmit={handleSubmit} className='mt-5 space-y-4'>
+            <div>
+              <label htmlFor='signin-email' className={label}>Email Address</label>
               <input
-                id="signin-email"
-                type="email"
-                autoComplete="username"
+                id='signin-email'
+                type='email'
+                autoComplete='username'
                 required
                 onChange={(e) => setEmail(e.target.value)}
-                className="input-field"
-                placeholder="you@example.com"
+                className={`${input} w-full`}
+                placeholder='you@example.com'
               />
             </div>
-
-            <div className="space-y-2">
-              <label htmlFor="signin-password" className="block text-sm font-medium text-slate-700">Password</label>
+            <div>
+              <label htmlFor='signin-password' className={label}>Password</label>
               <input
-                id="signin-password"
-                type="password"
-                autoComplete="current-password"
+                id='signin-password'
+                type='password'
+                autoComplete='current-password'
                 required
                 onChange={(e) => setPassword(e.target.value)}
-                className="input-field"
-                placeholder="Enter your password"
+                className={`${input} w-full`}
+                placeholder='Enter your password'
               />
             </div>
-
             {error && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              <p
+                role='alert'
+                className='rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700'
+              >
                 {error}
-              </div>
+              </p>
             )}
-
             <button
-              type="submit"
+              type='submit'
               disabled={submitting}
-              className="primary-button w-full disabled:opacity-60"
+              className={`${btn.primary} w-full py-2.5 text-base`}
             >
               {submitting ? 'Signing in…' : 'Sign In'}
             </button>

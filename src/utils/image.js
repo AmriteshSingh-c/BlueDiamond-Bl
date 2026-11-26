@@ -1,3 +1,5 @@
+import { lineMasks } from "./cellDetect";
+
 const A4_RATIO = 29.7 / 21;
 
 function loadImage(src) {
@@ -9,9 +11,9 @@ function loadImage(src) {
   });
 }
 
-// Resizes and re-encodes an uploaded image as a JPEG data URL small enough to be
-// stored inside a Firestore document (hard limit 1 MiB per document), lowering
-// quality and then size until it fits.
+// Resizes and re-encodes an uploaded scan as a JPEG data URL small enough to be
+// stored inside a Firestore document (hard limit 1 MiB per document, shared by
+// both pages of a layout), lowering quality and then size until it fits.
 export async function compressImage(file, { maxWidth = 1240, maxChars = 400000 } = {}) {
   if (!file || !/^image\/(jpeg|png|webp)$/.test(file.type)) {
     throw new Error("Please choose a JPG, PNG or WebP image.");
@@ -40,10 +42,34 @@ export async function compressImage(file, { maxWidth = 1240, maxChars = 400000 }
         width = Math.round(width * 0.85);
         quality = 0.75;
       }
-      if (width < 400) break;
+      if (width < 600) break;
     }
-    throw new Error("This image is too detailed to store. Try a smaller or simpler image.");
+    throw new Error("This image is too detailed to store. Try a smaller or simpler scan.");
   } finally {
     URL.revokeObjectURL(url);
+  }
+}
+
+// Grey-scale line masks for a page image (null when the browser cannot decode it).
+export async function loadLineMasks(src, width = 1240) {
+  try {
+    const img = await loadImage(src);
+    const w = Math.min(width, img.naturalWidth);
+    const h = Math.round(w * (img.naturalHeight / img.naturalWidth));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const { data } = ctx.getImageData(0, 0, w, h);
+    const gray = new Uint8Array(w * h);
+    for (let i = 0; i < gray.length; i++) {
+      gray[i] = (data[i * 4] * 299 + data[i * 4 + 1] * 587 + data[i * 4 + 2] * 114) / 1000;
+    }
+    return lineMasks(gray, w, h);
+  } catch (e) {
+    return null;
   }
 }

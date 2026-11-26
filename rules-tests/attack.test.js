@@ -123,8 +123,9 @@ test("a) signed-out visitor: nothing readable or writable anywhere, including co
     "get lane": () => a.collection("users").doc("ann").collection("lanes").doc("L").get(),
     "get party": () => a.collection("users").doc("ann").collection("parties").doc("P").get(),
     "write lane": () => a.collection("users").doc("ann").collection("lanes").doc("L").set({ fields: {} }),
-    "get template": () => a.collection("systemSettings").doc("billTemplate").get(),
-    "write template": () => a.collection("systemSettings").doc("billTemplate").set({ image: "x", layout: {} }),
+    "get layout": () => a.collection("bltemplates").doc("t1").get(),
+    "list layouts": () => a.collection("bltemplates").get(),
+    "write layout": () => a.collection("bltemplates").doc("t1").set({ name: "x", pages: {} }),
     "get signature": () => a.collection("secure").doc("signature").get(),
     "write signature": () => a.collection("secure").doc("signature").set({ dataUrl: "x" }),
     "create job": () => a.collection("bldraft").doc("ann__X").set(job(ANNA, "X")),
@@ -157,7 +158,8 @@ test("b) stranger with no profile: cannot create a profile for themselves or any
     "own notification mark read": () => s.collection("notifications").doc("n1").update({ read: true }),
     "own lanes": () => users.doc("nob").collection("lanes").doc("L").set({ fields: {} }),
     "own parties": () => users.doc("nob").collection("parties").doc("P").set({ key: "k", name: "n", text: "t", n: 1, j: "j" }),
-    "template": () => s.collection("systemSettings").doc("billTemplate").get(),
+    "layout": () => s.collection("bltemplates").doc("t1").get(),
+    "layouts list": () => s.collection("bltemplates").get(),
     "signature": () => s.collection("secure").doc("signature").get(),
     "cg bldraft": () => s.collectionGroup("bldraft").get(),
   });
@@ -171,7 +173,7 @@ test("b) stranger cannot bootstrap in ONE batch (profile + job, profile + note, 
   await assertFails(b.commit());
   const b2 = d.batch();
   b2.set(d.collection("users").doc("nob"), { email: NOBODY.email, role: "admin", active: true, mustChangePassword: false, createdBy: "adm" });
-  b2.set(d.collection("systemSettings").doc("billTemplate"), { image: "x", layout: {} });
+  b2.set(d.collection("bltemplates").doc("t1"), { name: "x", pages: {}, updatedBy: NOBODY.email, updatedAt: "x" });
   await assertFails(b2.commit());
   await seed(async (x) => {
     const s = await x.collection("bldraft").doc(jobId(NOBODY, "X")).get();
@@ -233,7 +235,8 @@ test("d) deactivated staff cannot re-activate themselves, change profile, or rea
     "create job": () => g.collection("bldraft").doc(jobId(GONE, "J2")).set(job(GONE, "J2")),
     "lanes write": () => g.collection("users").doc("gone").collection("lanes").doc("L").set({ fields: {} }),
     "parties write": () => g.collection("users").doc("gone").collection("parties").doc("P").set({ key: "k", name: "n", text: "t", n: 1, j: "j" }),
-    "template": () => g.collection("systemSettings").doc("billTemplate").get(),
+    "layout": () => g.collection("bltemplates").doc("t1").get(),
+    "layouts list": () => g.collection("bltemplates").get(),
     "signature": () => g.collection("secure").doc("signature").get(),
   });
   await assertSucceeds(g.collection("users").doc("gone").get()); // spec: can read own profile
@@ -707,8 +710,8 @@ test("FINDING admin can write a notification whose userEmail does not belong to 
   await assertFails(db(ADMIN).collection("notifications").doc("f2").set(note(ANNA, { userEmail: BOB.email })));
 });
 
-test("FINDING admin can write 'updatedBy' of the print template / signature as somebody else", async () => {
-  await assertFails(db(ADMIN).collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {}, updatedBy: ADMIN2.email, updatedAt: T }));
+test("FINDING admin can write 'updatedBy' of a print layout / signature as somebody else", async () => {
+  await assertFails(db(ADMIN).collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: ADMIN2.email, updatedAt: T }));
   await assertFails(db(ADMIN).collection("secure").doc("signature").set({ dataUrl: "data:x", updatedBy: ADMIN2.email, updatedAt: T }));
 });
 
@@ -845,9 +848,9 @@ test("any path that is not listed is closed to everybody (admin, staff, stranger
   const people = { admin: db(ADMIN), staff: db(ANNA), stranger: db(NOBODY), gone: db(GONE), anon: anon() };
   const cases = {};
   const paths = [
-    ["config", "x"], ["settings", "x"], ["systemSettings", "other"], ["systemSettings", "billTemplate2"], ["secure", "other"],
+    ["config", "x"], ["settings", "x"], ["systemSettings", "other"], ["systemSettings", "billTemplate"], ["secure", "other"],
     ["secure", "signature2"], ["bldraft2", "x"], ["notification", "x"], ["user", "x"], ["appUsers", "x"], ["consignorProfiles", "x"],
-    ["bltemplates", "x"], ["public", "x"], ["admin", "x"], ["roles", "adm"],
+    ["bltemplate", "x"], ["bltemplates2", "x"], ["public", "x"], ["admin", "x"], ["roles", "adm"],
   ];
   for (const [who, d] of Object.entries(people)) {
     for (const [c, id] of paths) {
@@ -856,7 +859,8 @@ test("any path that is not listed is closed to everybody (admin, staff, stranger
     }
     cases[`${who} list systemSettings`] = () => d.collection("systemSettings").get();
     cases[`${who} list secure`] = () => d.collection("secure").get();
-    cases[`${who} nested systemSettings/billTemplate/sub/x`] = () => d.collection("systemSettings").doc("billTemplate").collection("sub").doc("x").set({ a: 1 });
+    cases[`${who} nested bltemplates/t1/sub/x`] = () => d.collection("bltemplates").doc("t1").collection("sub").doc("x").set({ a: 1 });
+    cases[`${who} nested bltemplates/t1/sub/x get`] = () => d.collection("bltemplates").doc("t1").collection("sub").doc("x").get();
     cases[`${who} nested secure/signature/sub/x`] = () => d.collection("secure").doc("signature").collection("sub").doc("x").get();
     cases[`${who} nested users/ann/other/y`] = () => d.collection("users").doc("ann").collection("other").doc("y").set({ a: 1 });
     cases[`${who} nested bldraft/x/sub/y`] = () => d.collection("bldraft").doc("x").collection("sub").doc("y").get();
@@ -866,44 +870,55 @@ test("any path that is not listed is closed to everybody (admin, staff, stranger
 });
 
 // ===================================================================== print template / signature image
-test("f) template and signature image: staff/stranger/deactivated/anon never write; admin limited in shape; delete impossible", async () => {
-  await seed((x) => x.collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {}, updatedBy: "a", updatedAt: "x" }));
+test("f) print layouts and signature image: staff/stranger/deactivated/anon never write; admin limited in shape", async () => {
+  await seed((x) => x.collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: "a", updatedAt: "x" }));
   await seed((x) => x.collection("secure").doc("signature").set({ dataUrl: "data:x", updatedBy: "a", updatedAt: "x" }));
-  const tpl = { image: "data:i", layout: {}, updatedBy: ADMIN.email, updatedAt: T };
+  const tpl = { name: "Layout", pages: { bl: { fields: {} } }, updatedBy: ADMIN.email, updatedAt: T };
   const sig = { dataUrl: "data:i", updatedBy: ADMIN.email, updatedAt: T };
+  const L = (p, id = "t1") => p.collection("bltemplates").doc(id);
   const cases = {};
-  for (const [n, p] of Object.entries({ staff: db(ANNA), gone: db(GONE), stranger: db(NOBODY), anon: anon() })) {
-    cases[n + " overwrite template"] = () => p.collection("systemSettings").doc("billTemplate").set(tpl);
-    cases[n + " merge template"] = () => p.collection("systemSettings").doc("billTemplate").set({ layout: { a: 1 } }, { merge: true });
-    cases[n + " update template"] = () => p.collection("systemSettings").doc("billTemplate").update({ image: "data:evil" });
-    cases[n + " delete template"] = () => p.collection("systemSettings").doc("billTemplate").delete();
+  for (const [n, [p, who]] of Object.entries({ staff: [db(ANNA), ANNA], gone: [db(GONE), GONE], stranger: [db(NOBODY), NOBODY], anon: [anon(), { email: "anon@x.com" }] })) {
+    const mine = { ...tpl, updatedBy: who.email }; // a perfectly valid layout under their own e-mail: only the role gate stops it
+    cases[n + " overwrite layout"] = () => L(p).set(mine);
+    cases[n + " create layout"] = () => L(p, "new").set(mine);
+    cases[n + " merge layout"] = () => L(p).set({ name: "x" }, { merge: true });
+    cases[n + " update layout"] = () => L(p).update({ name: "evil", updatedBy: who.email });
+    cases[n + " delete layout"] = () => L(p).delete();
     cases[n + " overwrite signature"] = () => p.collection("secure").doc("signature").set(sig);
     cases[n + " update signature"] = () => p.collection("secure").doc("signature").update({ dataUrl: "data:evil" });
     cases[n + " delete signature"] = () => p.collection("secure").doc("signature").delete();
   }
+  const A = db(ADMIN);
   Object.assign(cases, {
-    "stranger read template": () => db(NOBODY).collection("systemSettings").doc("billTemplate").get(),
+    "stranger read layout": () => L(db(NOBODY)).get(),
     "stranger read signature": () => db(NOBODY).collection("secure").doc("signature").get(),
     "deactivated read signature": () => db(GONE).collection("secure").doc("signature").get(),
-    "anon read template": () => anon().collection("systemSettings").doc("billTemplate").get(),
-    "admin template image 900001": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, image: "x".repeat(900001) }),
-    "admin template image null": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, image: null }),
-    "admin template image list": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, image: ["x"] }),
-    "admin template layout string": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, layout: "x" }),
-    "admin template layout null": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, layout: null }),
-    "admin template extra key": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set({ ...tpl, hook: "http://evil" }),
-    "admin template delete": () => db(ADMIN).collection("systemSettings").doc("billTemplate").delete(),
-    "admin signature 120001": () => db(ADMIN).collection("secure").doc("signature").set({ ...sig, dataUrl: "x".repeat(120001) }),
-    "admin signature dataUrl number": () => db(ADMIN).collection("secure").doc("signature").set({ ...sig, dataUrl: 1 }),
-    "admin signature dataUrl missing": () => db(ADMIN).collection("secure").doc("signature").set({ updatedBy: "a" }),
-    "admin signature extra key": () => db(ADMIN).collection("secure").doc("signature").set({ ...sig, extra: 1 }),
-    "admin signature delete": () => db(ADMIN).collection("secure").doc("signature").delete(),
+    "anon read layout": () => L(anon()).get(),
+    "admin layout name 81": () => L(A).set({ ...tpl, name: "x".repeat(81) }),
+    "admin layout name empty": () => L(A).set({ ...tpl, name: "" }),
+    "admin layout name null": () => L(A).set({ ...tpl, name: null }),
+    "admin layout name list": () => L(A).set({ ...tpl, name: ["x"] }),
+    "admin layout pages string": () => L(A).set({ ...tpl, pages: "x" }),
+    "admin layout pages list": () => L(A).set({ ...tpl, pages: [{}] }),
+    "admin layout pages null": () => L(A).set({ ...tpl, pages: null }),
+    "admin layout extra key": () => L(A).set({ ...tpl, hook: "http://evil" }),
+    "admin layout old image key": () => L(A).set({ ...tpl, image: "data:x" }),
+    "admin layout forged updatedBy": () => L(A).set({ ...tpl, updatedBy: ADMIN2.email }),
+    "admin layout missing updatedBy": () => L(A).set({ name: "x", pages: {}, updatedAt: T }),
+    "admin signature 120001": () => A.collection("secure").doc("signature").set({ ...sig, dataUrl: "x".repeat(120001) }),
+    "admin signature dataUrl number": () => A.collection("secure").doc("signature").set({ ...sig, dataUrl: 1 }),
+    "admin signature dataUrl missing": () => A.collection("secure").doc("signature").set({ updatedBy: "a" }),
+    "admin signature extra key": () => A.collection("secure").doc("signature").set({ ...sig, extra: 1 }),
+    "admin signature delete": () => A.collection("secure").doc("signature").delete(),
   });
   await allRefused(cases);
   await allAllowed({
-    "admin writes template": () => db(ADMIN).collection("systemSettings").doc("billTemplate").set(tpl),
-    "admin writes signature": () => db(ADMIN).collection("secure").doc("signature").set(sig),
-    "staff reads template": () => db(ANNA).collection("systemSettings").doc("billTemplate").get(),
+    "admin writes layout": () => L(A).set(tpl),
+    "admin updates layout": () => L(A).update({ name: "Renamed", updatedAt: T }),
+    "admin deletes layout": () => L(A).delete(),
+    "admin writes signature": () => A.collection("secure").doc("signature").set(sig),
+    "staff reads layout": () => L(db(ANNA)).get(),
+    "staff lists layouts": () => db(ANNA).collection("bltemplates").get(),
   });
 });
 

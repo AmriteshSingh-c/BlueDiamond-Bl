@@ -17,6 +17,13 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 jest.mock("firebase/firestore", () => require("../../testHelpers/fakeFirebase").firestore);
 jest.mock("firebase/auth", () => require("../../testHelpers/fakeFirebase").auth);
 jest.mock("../../services/firebase", () => require("../../testHelpers/fakeFirebase").services);
+// Printing goes through react-to-print. The mock records what the editor hands to the printer
+// (opts.content() is the element that would be printed) instead of opening a print dialog.
+jest.mock("react-to-print", () => ({
+  useReactToPrint: (opts) => () => {
+    global.__printed.push({ element: opts.content(), pageStyle: opts.pageStyle });
+  },
+}));
 
 const fake = require("../../testHelpers/fakeFirebase");
 const { state, uidOf } = fake;
@@ -122,33 +129,13 @@ const seedNote = (n, uid, email, o = {}) => {
 };
 
 // ------------------------------------------------------------------ form helpers
-const LABELS = {
-  JobNo: "Job NO",
-  Consignor: "Consignor",
-  Consignee: "Consignee",
-  NotifyParty: "Notify party",
-  MTDNo: "MTD NO",
-  ShipmentRef: "Shipment reference",
-  PlaceOfAcceptance: "Place of Acceptance",
-  DateOfAcceptance: "Date of Acceptance",
-  PortOfLoading: "Port of Loading",
-  PortOfDischarge: "Port of Discharge",
-  VesselVoyage: "Vessel & Voyage Np.",
-  PlaceOfDelivery: "Place of Delivery",
-  DateOfDelivery: "Date or Period of Delivery",
-  ModeOfTransport: "Modes means of transport",
-  Route: "Route/place of transhipment",
-  ContainerNo: "Container No.(s)",
-  Marks: "Marks and Numbers",
-  Description: "Number of Packages / description",
-  GrossWeight: "Gross Weight",
-  Measurement: "Measurement",
-  DeliveryAgent: "Delivery agent",
-  FreightAmount: "Freight amount",
-  NumberOfBl: "Original BL/Mtd(s)",
-  PlaceAndDate: "Place and date of issue",
-  FreightPayable: "Freight payable",
-};
+// The form inputs are addressed by their id: `field-<FieldName>` (see EditComponent).
+const KEYS = [
+  "JobNo", "Consignor", "Consignee", "NotifyParty", "MTDNo", "ShipmentRef", "PlaceOfAcceptance",
+  "DateOfAcceptance", "PortOfLoading", "PortOfDischarge", "VesselVoyage", "PlaceOfDelivery",
+  "DateOfDelivery", "ModeOfTransport", "Route", "ContainerNo", "Marks", "Description", "GrossWeight",
+  "Measurement", "DeliveryAgent", "FreightAmount", "NumberOfBl", "PlaceAndDate", "FreightPayable",
+];
 const FULL = {
   JobNo: "BD/2024/001",
   Consignor: "ACME EXPORTS",
@@ -177,23 +164,30 @@ const FULL = {
   FreightPayable: "AT DESTINATION",
 };
 const fieldEl = (key) => {
-  const label = screen.getByText(LABELS[key], { selector: "label" });
-  return label.parentElement.querySelector("input,textarea");
+  const el = document.getElementById(`field-${key}`);
+  if (!el) throw new Error(`no input field-${key}`);
+  return el;
 };
 const val = (key) => fieldEl(key).value;
 const fill = (values) =>
   Object.entries(values).forEach(([k, v]) => fireEvent.change(fieldEl(k), { target: { value: v } }));
-const clearForm = () => fill(Object.fromEntries(Object.keys(LABELS).map((k) => [k, ""])));
+const clearForm = () => fill(Object.fromEntries(KEYS.map((k) => [k, ""])));
 const clickSave = () => click(screen.getByRole("button", { name: "Save" }));
-const searchBox = () => screen.getByPlaceholderText("Job no");
+const searchBox = () => screen.getByLabelText("Search JOB NO");
 const search = (text) => {
   fireEvent.change(searchBox(), { target: { value: text } });
   click(screen.getByRole("button", { name: "Search" }));
 };
+// Every attached sheet has its own pair of textareas: sheet-<id>-marks and sheet-<id>-description.
 const sheetBoxes = () => ({
-  marks: screen.queryAllByText("Attached marks", { selector: "label" }).map((l) => l.parentElement.querySelector("textarea")),
-  desc: screen.queryAllByText("Attached description", { selector: "label" }).map((l) => l.parentElement.querySelector("textarea")),
+  marks: Array.from(document.querySelectorAll('textarea[id^="sheet-"][id$="-marks"]')),
+  desc: Array.from(document.querySelectorAll('textarea[id^="sheet-"][id$="-description"]')),
 });
+// "Attached sheets (N)" is the heading of the form card AND the label of the preview tab.
+const expectSheetCount = (n) => {
+  expect(screen.getByRole("tab", { name: `Attached sheets (${n})` })).toBeTruthy();
+  expect(screen.getAllByText(`Attached sheets (${n})`).length).toBe(2);
+};
 // Clicks "Add sheet" and types into the new (last) sheet, so the blank sheet is not
 // thrown away by the next "Add sheet" (see the test "Add sheet clicked twice ...").
 const addSheet = (marks = "", description = "") => {
@@ -219,7 +213,7 @@ const openStaff = async (email = ANNA) => {
   if (!state.users[email]) addPerson(email);
   preSignIn(email);
   renderApp("/user");
-  await screen.findByText("House B/L Portal");
+  await screen.findByRole("button", { name: "Draft workspace" });
   await screen.findByText("HOUSE B/L");
 };
 const remountStaff = async () => {
@@ -238,6 +232,7 @@ const logoutAndSignInAs = async (email) => {
 
 beforeEach(() => {
   fake.reset();
+  global.__printed = [];
   const realError = console.error;
   jest.spyOn(console, "error").mockImplementation((...args) => {
     if (/not wrapped in act|ReactDOM.render is no longer supported/.test(String(args[0]))) return;
@@ -409,13 +404,13 @@ describe("finding a B/L again", () => {
     const again = sheetBoxes();
     expect(again.marks.map((t) => t.value)).toEqual(["SHEET1 MARKS", "SHEET2 MARKS"]);
     expect(again.desc.map((t) => t.value)).toEqual(["SHEET1 DESC", "SHEET2 DESC"]);
-    expect(screen.getByText("Attached sheets (2)")).toBeTruthy();
+    expectSheetCount(2);
   });
 
   test.each([
-    ["bl", "BL Draft", "BL DRAFT"],
+    ["bl", "Bl Draft", "BL DRAFT"],
     ["original", "Original", "ORIGINAL"],
-    ["", "Negotiable", null],
+    ["", "As printed", null],
   ])("typeText %p is saved and restored", async (stored, button, preview) => {
     await openStaff(ANNA);
     fill({ JobNo: "J-T" });
@@ -476,18 +471,23 @@ describe("finding a B/L again", () => {
 
   test("searching an empty box does nothing (no query, no message)", async () => {
     await openStaff(ANNA);
-    const before = state.queries.length;
+    const jobQueries = () => state.queries.filter((q) => q.path === "bldraft").length;
+    const before = jobQueries();
     click(screen.getByRole("button", { name: "Search" }));
     fireEvent.change(searchBox(), { target: { value: "   " } });
     click(screen.getByRole("button", { name: "Search" }));
     await new Promise((r) => setTimeout(r, 50));
-    expect(state.queries.length).toBe(before);
+    expect(jobQueries()).toBe(before);
     expect(screen.queryByText(NO_MATCH)).toBeNull();
     expect(screen.queryByText(FETCHED)).toBeNull();
   });
 
   test("a search that fails (network/permission) is reported", async () => {
     await openStaff(ANNA);
+    // the editor reads the person's address book when it opens: let that finish first, so the
+    // single failure below hits the search and not that read
+    await waitFor(() => expect(state.queries.some((q) => q.path === `users/${UANNA}/parties`)).toBe(true));
+    await new Promise((r) => setTimeout(r, 20));
     jest.spyOn(fake.firestore, "getDocs").mockRejectedValueOnce(new Error("offline"));
     await expectToast("Could not search: offline", () => search("J-1"));
   });
@@ -746,11 +746,11 @@ describe("attached sheets", () => {
     expect(screen.getByText("Sheet 1")).toBeTruthy();
     expect(screen.queryByText("Sheet 2")).toBeNull();
     expect(screen.queryAllByRole("button", { name: "Remove" }).length).toBe(0);
-    expect(screen.getByText("Attached sheets (1)")).toBeTruthy();
+    expectSheetCount(1);
     click(screen.getByRole("button", { name: "Add sheet" }));
     expect(screen.getByText("Sheet 2")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Remove" }).length).toBe(2);
-    expect(screen.getByText("Attached sheets (2)")).toBeTruthy();
+    expectSheetCount(2);
   });
 
   test("a removed sheet is gone, the right one is removed, and the last sheet cannot be removed", async () => {
@@ -761,18 +761,18 @@ describe("attached sheets", () => {
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["M1", "M2", "M3"]);
     click(screen.getAllByRole("button", { name: "Remove" })[1]); // remove sheet 2
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["M1", "M3"]);
-    expect(screen.getByText("Attached sheets (2)")).toBeTruthy();
+    expectSheetCount(2);
     click(screen.getAllByRole("button", { name: "Remove" })[0]);
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["M3"]);
     expect(screen.queryAllByRole("button", { name: "Remove" }).length).toBe(0);
-    expect(screen.getByText("Attached sheets (1)")).toBeTruthy();
+    expectSheetCount(1);
   });
 
   test("Add sheet clicked twice in a row gives three sheets (an empty sheet is not silently dropped)", async () => {
     await openStaff(ANNA);
     click(screen.getByRole("button", { name: "Add sheet" }));
     click(screen.getByRole("button", { name: "Add sheet" }));
-    expect(screen.getByText("Attached sheets (3)")).toBeTruthy();
+    expectSheetCount(3);
     expect(sheetBoxes().marks.length).toBe(3);
   });
 
@@ -824,7 +824,7 @@ describe("attached sheets", () => {
     await remountStaff();
     await expectToast(FETCHED, () => search("AS-3"));
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["MARKS-1", "MARKS-2", "MARKS-3"]);
-    expect(screen.getByText("Attached sheets (3)")).toBeTruthy();
+    expectSheetCount(3);
     // Removing one then saving persists the shorter list
     click(screen.getAllByRole("button", { name: "Remove" })[1]);
     await expectToast(SAVED, () => clickSave());
@@ -837,13 +837,13 @@ describe("attached sheets", () => {
     await expectToast(FETCHED, () => search("LEG-1"));
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["OLD MARKS"]);
     expect(sheetBoxes().desc.map((m) => m.value)).toEqual(["OLD DESC"]);
-    expect(screen.getByText("Attached sheets (1)")).toBeTruthy();
+    expectSheetCount(1);
   });
 
-  test("a document whose sheets use the legacy field names inside the list opens correctly", async () => {
+  test("a document whose sheets list holds only marks/description opens in the stored order", async () => {
     seedJob(ANNA, "LEG-2", {
       attachedSheets: [
-        { id: 1, attachedSheetMarks: "LM1", attachedSheetDescription: "LD1" },
+        { id: 1, marks: "LM1", description: "LD1" },
         { id: 2, marks: "M2", description: "D2" },
       ],
     });
@@ -851,6 +851,9 @@ describe("attached sheets", () => {
     await expectToast(FETCHED, () => search("LEG-2"));
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["LM1", "M2"]);
     expect(sheetBoxes().desc.map((m) => m.value)).toEqual(["LD1", "D2"]);
+    // each sheet has its own pair of inputs named after the sheet id
+    expect(sheetBoxes().marks.map((m) => m.id)).toEqual(["sheet-1-marks", "sheet-2-marks"]);
+    expect(sheetBoxes().desc.map((m) => m.id)).toEqual(["sheet-1-description", "sheet-2-description"]);
   });
 
   test("a document without any sheets data opens with one empty sheet", async () => {
@@ -860,7 +863,7 @@ describe("attached sheets", () => {
     expect(sheetBoxes().marks.map((m) => m.value)).toEqual([""]);
   });
 
-  test("a document with string sheet ids and a stale empty sheet in the middle opens without the blank sheet", async () => {
+  test("string sheet ids work; a stale empty sheet in the middle is shown, and dropped again on the next save", async () => {
     seedJob(ANNA, "LEG-4", {
       attachedSheets: [
         { id: "a", marks: "A", description: "" },
@@ -870,7 +873,10 @@ describe("attached sheets", () => {
     });
     await openStaff(ANNA);
     await expectToast(FETCHED, () => search("LEG-4"));
-    expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["A", "C"]);
+    expect(sheetBoxes().marks.map((m) => m.id)).toEqual(["sheet-a-marks", "sheet-b-marks", "sheet-c-marks"]);
+    expect(sheetBoxes().marks.map((m) => m.value)).toEqual(["A", "", "C"]);
+    await expectToast(SAVED, () => clickSave());
+    expect(state.data[`bldraft/${UANNA}__LEG-4`].attachedSheets.map((x) => x.marks)).toEqual(["A", "C"]);
   });
 
   test("two sheets added in the same instant get distinct ids (editing one never edits the other)", async () => {
@@ -885,7 +891,14 @@ describe("attached sheets", () => {
   test("the attached-sheet preview shows the sheet text and the sheet numbers", async () => {
     await openStaff(ANNA);
     addSheet("PREVIEW MARKS");
-    expect(screen.getByText("PREVIEW MARKS", { selector: "div" })).toBeTruthy();
+    expect(screen.getByText("PREVIEW MARKS", { selector: "div[data-field]" })).toBeTruthy();
+  });
+
+  test("focusing a sheet's textarea switches the preview to the attached sheets", async () => {
+    await openStaff(ANNA);
+    expect(screen.getByRole("tab", { name: "B/L page" }).getAttribute("aria-selected")).toBe("true");
+    click(sheetBoxes().marks[0]);
+    expect(screen.getByRole("tab", { name: /Attached sheets/ }).getAttribute("aria-selected")).toBe("true");
   });
 });
 
@@ -1115,8 +1128,7 @@ describe("Revision center (notifications)", () => {
     await screen.findByText("Notifications");
     click(screen.getByRole("button", { name: "Draft workspace" }));
     await screen.findByText("HOUSE B/L");
-    // The editor is unmounted while the alerts are shown. Losing a half-typed B/L would be
-    // surprising; if this is by design the form is empty again.
+    // The editor stays mounted (only hidden) while the alerts are shown, so nothing typed is lost.
     expect(val("JobNo")).toBe("KEEP-1");
   });
 });
@@ -1143,24 +1155,70 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     };
     return id;
   };
-  const options = (listId) => {
-    const dl = document.getElementById(listId);
-    return dl ? Array.from(dl.querySelectorAll("option")).map((o) => o.value) : null;
+  // A field's suggestions are a listbox "Suggestions for <label>" that exists only while that field has
+  // focus and has something to offer. options() = the first line of each option, or null (no listbox).
+  const options = (label) => {
+    const lb = screen.queryByRole("listbox", { name: `Suggestions for ${label}` });
+    return lb ? within(lb).getAllByRole("option").map((o) => o.querySelector("span").textContent) : null;
   };
-  const PORTS = "port-of-loading-suggestions";
+  const focusOn = (key) => click(fieldEl(key));
+  const PORTS = "Port of Loading";
   const laneReads = (spy) => spy.mock.calls.map((c) => c[0].path).filter((p) => p.includes("/lanes/"));
 
   test("with Consignor + Consignee filled and a lane for that exact pair, the Port of Loading options appear", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali", "Nhava Sheva"], VesselVoyage: ["MSC ROSE V.22"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     expect(options(PORTS)).toBeNull();
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali", "Nhava Sheva"]), { timeout: 2000 });
-    expect(options("vessel-voyage-suggestions")).toEqual(["MSC ROSE V.22"]);
-    // the input is wired to the list
-    expect(fieldEl("PortOfLoading").getAttribute("list")).toBe(PORTS);
+    // the list belongs to the focused field: it is gone when another field has the focus
+    focusOn("VesselVoyage");
+    expect(options(PORTS)).toBeNull();
+    expect(options("Vessel & Voyage No.")).toEqual(["MSC ROSE V.22"]);
     // fields with nothing stored get no list
-    expect(options("route-suggestions")).toBeNull();
+    focusOn("Route");
+    expect(options("Route/place of transhipment")).toBeNull();
+    // tabbing out of the form hides every list
+    act(() => fieldEl("Route").blur());
+    expect(screen.queryAllByRole("listbox", { name: /Suggestions for/ })).toEqual([]);
+  });
+
+  test("choosing a suggestion (mousedown on the option) fills the field and closes the list", async () => {
+    laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali", "Nhava Sheva"] });
+    await openStaff(ANNA);
+    focusOn("PortOfLoading");
+    fill({ Consignor: ACME, Consignee: GLOBEX });
+    await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali", "Nhava Sheva"]), { timeout: 2000 });
+    const lb = screen.getByRole("listbox", { name: "Suggestions for Port of Loading" });
+    fireEvent.mouseDown(within(lb).getByRole("option", { name: /Nhava Sheva/ }));
+    expect(val("PortOfLoading")).toBe("Nhava Sheva");
+    // nothing left that contains what is now typed: the list closes
+    expect(options(PORTS)).toBeNull();
+  });
+
+  test("typing narrows the offered values to the ones containing the typed text", async () => {
+    laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali", "Nhava Sheva", "Mundra"] });
+    await openStaff(ANNA);
+    focusOn("PortOfLoading");
+    fill({ Consignor: ACME, Consignee: GLOBEX });
+    await waitFor(() => expect(options(PORTS)).toHaveLength(3), { timeout: 2000 });
+    fill({ PortOfLoading: "sheva" });
+    expect(options(PORTS)).toEqual(["Nhava Sheva"]);
+    fill({ PortOfLoading: "zzz" });
+    expect(options(PORTS)).toBeNull();
+  });
+
+  test("Consignor and Consignee are suggested from the person's own address book (and nobody else's)", async () => {
+    state.data[`users/${UANNA}/parties/p1`] = { key: "acme exports", name: "ACME EXPORTS", text: "ACME EXPORTS\nMarine Drive\nMumbai", n: 3, j: "x" };
+    state.data[`users/${UBOB}/parties/p2`] = { key: "acme secret", name: "ACME SECRET", text: "ACME SECRET\nBob street", n: 9, j: "y" };
+    await openStaff(ANNA);
+    focusOn("Consignor");
+    fill({ Consignor: "ac" });
+    await waitFor(() => expect(options("Consignor")).toEqual(["ACME EXPORTS"]));
+    expect(document.body.textContent).not.toMatch(/ACME SECRET/);
+    fireEvent.mouseDown(screen.getByRole("option", { name: /ACME EXPORTS/ }));
+    expect(val("Consignor")).toBe("ACME EXPORTS\nMarine Drive\nMumbai");
   });
 
   test("suggestions are ordered most-used first", async () => {
@@ -1174,6 +1232,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
       },
     };
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Often Port", "Rare Port"]), { timeout: 2000 });
   });
@@ -1181,6 +1240,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("the pair matches on the party NAME (first line), ignoring case, punctuation and the address lines", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: "  acme   exports. ", Consignee: "Globex LLC\n12 Some Street\nDubai" });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
   });
@@ -1188,6 +1248,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("changing the Consignee to a different customer removes the suggestions at once", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
     fill({ Consignee: "INITECH CORP" });
@@ -1199,6 +1260,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("changing the Consignor to a different customer removes the suggestions at once", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
     fill({ Consignor: "OTHER EXPORTS" });
@@ -1209,6 +1271,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     laneDoc(UANNA, ACME, "INITECH CORP", { PortOfLoading: ["Singapore"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
     fill({ Consignee: "INITECH CORP" });
@@ -1220,6 +1283,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("clearing the Consignee removes the suggestions", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
     fill({ Consignee: "" });
@@ -1229,6 +1293,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("another staff member's lane for the same pair never appears", async () => {
     laneDoc(UBOB, ACME, GLOBEX, { PortOfLoading: ["BOBS SECRET PORT"], DeliveryAgent: ["BOB AGENT"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     const getDocSpy = jest.spyOn(fake.firestore, "getDoc");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await new Promise((r) => setTimeout(r, 700));
@@ -1246,6 +1311,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     laneDoc(UANNA, "OTHER EXPORTS", GLOBEX, { PortOfLoading: ["WRONG PAIR 2"] });
     laneDoc(UANNA, GLOBEX, ACME, { PortOfLoading: ["REVERSED PAIR PORT"] }); // consignor/consignee swapped
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     fill({ Consignor: ACME, Consignee: GLOBEX });
     await new Promise((r) => setTimeout(r, 700));
     expect(options(PORTS)).toBeNull();
@@ -1255,6 +1321,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("no suggestion with only the Consignor, only the Consignee, or a blank party, and nothing is read", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     const getDocSpy = jest.spyOn(fake.firestore, "getDoc");
     fill({ Consignor: ACME });
     await new Promise((r) => setTimeout(r, 600));
@@ -1271,6 +1338,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
   test("while typing, lane lookups are debounced (one read for the final pair)", async () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     const getDocSpy = jest.spyOn(fake.firestore, "getDoc");
     fill({ Consignor: "A" });
     fill({ Consignee: "G" });
@@ -1285,11 +1353,14 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     laneDoc(UANNA, ACME, GLOBEX, { PortOfLoading: ["Jebel Ali"] });
     seedJob(ANNA, "SG-1", { Consignor: ACME, Consignee: GLOBEX });
     await openStaff(ANNA);
+    focusOn("PortOfLoading");
     await expectToast(FETCHED, () => search("SG-1"));
+    focusOn("PortOfLoading"); // clicking Search moved the focus away
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
     // loading a B/L of an unrelated pair drops them
     seedJob(ANNA, "SG-2", { Consignor: "ZETA", Consignee: "OMEGA" });
     await expectToast(FETCHED, () => search("SG-2"));
+    focusOn("PortOfLoading");
     expect(options(PORTS)).toBeNull();
   });
 
@@ -1318,6 +1389,9 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     await openStaff(ANNA);
     fill({ JobNo: "L-2", Consignor: ACME, Consignee: GLOBEX, PortOfLoading: "Jebel Ali" });
     await expectToast(SAVED, () => clickSave());
+    // a value that is exactly what is typed is not offered again, so empty the box to see the history
+    fill({ PortOfLoading: "" });
+    focusOn("PortOfLoading");
     await waitFor(() => expect(options(PORTS)).toEqual(["Jebel Ali"]), { timeout: 2000 });
   });
 
@@ -1344,6 +1418,7 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
     await waitFor(() => expect(state.data[`users/${UANNA}/lanes/${laneIdFor(ACME, GLOBEX)}`]).toBeTruthy());
     await logoutAndSignInAs(BOB);
     fill({ JobNo: "L-5", Consignor: ACME, Consignee: GLOBEX });
+    focusOn("PortOfLoading");
     // Bob sees nothing of Anna's history
     await new Promise((r) => setTimeout(r, 600));
     expect(options(PORTS)).toBeNull();
@@ -1365,101 +1440,69 @@ describe("suggestions (lane = this person + consignor + consignee)", () => {
 });
 
 // ================================================================== printing
-// jsdom never loads an <iframe srcdoc>, so the frame's load event is fired by hand.
-const fireLoad = (frame) =>
-  act(() => {
-    frame.dispatchEvent(new Event("load"));
-  });
-
+// Printing is react-to-print (mocked at the top: it records opts.content() and opts.pageStyle).
 describe("printing", () => {
-  let frames;
-  let printMock;
-  beforeEach(() => {
-    addPerson(ANNA);
-    frames = [];
-    printMock = jest.fn();
-    const realCreate = document.createElement.bind(document);
-    jest.spyOn(document, "createElement").mockImplementation((tag, ...rest) => {
-      const el = realCreate(tag, ...rest);
-      if (String(tag).toLowerCase() === "iframe") {
-        Object.defineProperty(el, "contentWindow", {
-          value: { focus: jest.fn(), print: printMock, close: jest.fn() },
-          configurable: true,
-        });
-        frames.push(el);
-      }
-      return el;
-    });
-    jest.spyOn(window, "print").mockImplementation(() => {});
-  });
+  beforeEach(() => addPerson(ANNA));
+  const printButton = () => screen.getByRole("button", { name: "Print" });
 
-  test("Print (B/L) builds a print frame with the B/L preview and calls print without crashing", async () => {
+  test("Print on the B/L page hands only the B/L page (with the typed text) to the printer", async () => {
     await openStaff(ANNA);
-    fill({ Consignor: "PRINT ME CO", Marks: "PRINT MARKS" });
-    click(screen.getAllByRole("button", { name: "Print" })[0]);
-    expect(frames.length).toBe(1);
-    expect(frames[0].srcdoc).toMatch(/BlueDiamond BL Print Preview/);
-    expect(frames[0].srcdoc).toMatch(/PRINT ME CO/);
-    expect(frames[0].srcdoc).toMatch(/PRINT MARKS/);
-    expect(frames[0].srcdoc).toMatch(/@page \{ size: A4 portrait/);
-    fireLoad(frames[0]);
-    expect(printMock).toHaveBeenCalledTimes(1);
-    // the hidden frame is cleaned up afterwards
-    await waitFor(() => expect(document.body.contains(frames[0])).toBe(false), { timeout: 3000 });
+    fill({ Consignor: "PRINT ME CO", Marks: "PRINT MARKS", MTDNo: "MTD-P" });
+    click(printButton());
+    expect(global.__printed.length).toBe(1);
+    const { element, pageStyle } = global.__printed[0];
+    expect(element.querySelector('[data-field="Consignor"]').textContent).toBe("PRINT ME CO");
+    expect(element.querySelector('[data-field="Marks"]').textContent).toBe("PRINT MARKS");
+    // nothing of the attached sheets, nothing interactive
+    expect(element.querySelector('[data-field="attachedSheetMarks"]')).toBeNull();
+    expect(element.querySelector("[data-overlay]")).toBeNull();
+    expect(pageStyle).toMatch(/size: A4/);
+    // the page that is printed is the one on screen
+    expect(document.querySelector('[data-page="bl"]').contains(element)).toBe(true);
     // the screen is still alive
     expect(screen.getByText("HOUSE B/L")).toBeTruthy();
   });
 
-  test("Print (attached sheets) prints the attached sheets, not the B/L", async () => {
+  test("with the attached sheets showing, Print prints the attached sheets, not the B/L", async () => {
     await openStaff(ANNA);
     fill({ Consignor: "NOT IN SHEETS CO" });
-    const { marks } = sheetBoxes();
-    fireEvent.change(marks[0], { target: { value: "SHEET PRINT MARKS" } });
-    click(screen.getAllByRole("button", { name: "Print" })[1]);
-    expect(frames.length).toBe(1);
-    expect(frames[0].srcdoc).toMatch(/BlueDiamond Attached Sheets/);
-    expect(frames[0].srcdoc).toMatch(/SHEET PRINT MARKS/);
-    expect(frames[0].srcdoc).not.toMatch(/NOT IN SHEETS CO/);
-    fireLoad(frames[0]);
-    expect(printMock).toHaveBeenCalledTimes(1);
+    fireEvent.change(sheetBoxes().marks[0], { target: { value: "SHEET PRINT MARKS" } }); // also shows that tab
+    click(screen.getByRole("tab", { name: /Attached sheets/ }));
+    click(printButton());
+    expect(global.__printed.length).toBe(1);
+    const { element } = global.__printed[0];
+    expect(element.querySelector('[data-field="attachedSheetMarks"]').textContent).toBe("SHEET PRINT MARKS");
+    expect(element.textContent).not.toMatch(/NOT IN SHEETS CO/);
+    expect(element.querySelector("[data-overlay]")).toBeNull();
+    expect(document.querySelector('[data-page="attached"]').contains(element)).toBe(true);
+  });
+
+  test("switching back to the B/L page prints the B/L again", async () => {
+    await openStaff(ANNA);
+    click(screen.getByRole("tab", { name: /Attached sheets/ }));
+    click(screen.getByRole("tab", { name: "B/L page" }));
+    click(printButton());
+    expect(document.querySelector('[data-page="bl"]').contains(global.__printed[0].element)).toBe(true);
   });
 
   test("printing an empty form does not crash", async () => {
     await openStaff(ANNA);
-    click(screen.getAllByRole("button", { name: "Print" })[0]);
-    fireLoad(frames[0]);
-    expect(printMock).toHaveBeenCalled();
+    click(printButton());
+    expect(global.__printed.length).toBe(1);
     expect(screen.getByText("HOUSE B/L")).toBeTruthy();
   });
 
-  test("the print frame is removed even if printing throws", async () => {
-    await openStaff(ANNA);
-    printMock.mockImplementation(() => {
-      throw new Error("print blew up");
-    });
-    // the exception happens in the frame's onload handler (outside React); it must not
-    // take the screen down.
-    const errors = [];
-    const onError = (e) => {
-      errors.push(e.message || String(e));
-      e.preventDefault && e.preventDefault();
-    };
-    window.addEventListener("error", onError);
-    click(screen.getAllByRole("button", { name: "Print" })[0]);
-    fireLoad(frames[0]);
-    expect(printMock).toHaveBeenCalled();
-    await waitFor(() => expect(document.body.contains(frames[0])).toBe(false), { timeout: 3000 });
-    window.removeEventListener("error", onError);
-    expect(screen.getByText("HOUSE B/L")).toBeTruthy();
-  });
-
-  test("Hide/Show toggles the template background and the preview keeps the typed text", async () => {
+  test("Hide/Show toggles the form background and the preview keeps the typed text", async () => {
     await openStaff(ANNA);
     fill({ Consignor: "VISIBLE CO" });
+    const bg = () => document.querySelector('[data-page="bl"] img[alt="Form background"]');
+    expect(bg().hidden).toBe(false);
     click(screen.getByRole("button", { name: "Hide" }));
     expect(screen.getByRole("button", { name: "Show" })).toBeTruthy();
+    expect(bg().hidden).toBe(true);
+    expect(document.querySelector('[data-page="bl"] [data-field="Consignor"]').textContent).toBe("VISIBLE CO");
     click(screen.getByRole("button", { name: "Show" }));
     expect(screen.getByRole("button", { name: "Hide" })).toBeTruthy();
-    expect(screen.getAllByText("VISIBLE CO").length).toBeGreaterThan(0);
+    expect(bg().hidden).toBe(false);
   });
 });

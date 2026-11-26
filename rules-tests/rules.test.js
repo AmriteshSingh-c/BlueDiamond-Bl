@@ -87,7 +87,8 @@ test("signed-out visitors get nothing", async () => {
   await assertFails(anon().collection("bldraft").doc(jobId(ANNA, "J1")).get());
   await assertFails(anon().collection("users").doc("ann").get());
   await assertFails(anon().collection("notifications").where("userUid", "==", "ann").get());
-  await assertFails(anon().collection("systemSettings").doc("billTemplate").get());
+  await assertFails(anon().collection("bltemplates").doc("t1").get());
+  await assertFails(anon().collection("bltemplates").get());
   await assertFails(anon().collection("secure").doc("signature").get());
   await assertFails(anon().collection("bldraft").doc("x__y").set(job(ANNA, "y")));
 });
@@ -99,7 +100,8 @@ test("a signed-in account with no profile gets nothing", async () => {
   await assertFails(db(NOBODY).collection("bldraft").doc(jobId(ANNA, "J1")).get());
   await assertFails(db(NOBODY).collection("bldraft").doc(jobId(NOBODY, "X")).set(job(NOBODY, "X")));
   await assertFails(db(NOBODY).collection("notifications").where("userUid", "==", NOBODY.uid).get());
-  await assertFails(db(NOBODY).collection("systemSettings").doc("billTemplate").get());
+  await assertFails(db(NOBODY).collection("bltemplates").doc("t1").get());
+  await assertFails(db(NOBODY).collection("bltemplates").get());
   await assertFails(db(NOBODY).collection("secure").doc("signature").get());
   await assertFails(db(NOBODY).collection("users").doc("nob").collection("parties").doc("p").set({ key: "k", name: "n", text: "t", n: 1, j: "j" }));
 });
@@ -108,7 +110,7 @@ test("a deactivated person is blocked everywhere but can still read their own pr
   await putJob(GONE, "J1");
   await putNote("n1", GONE);
   await seed((d) => d.collection("users").doc("gone").collection("lanes").doc("L1").set({ fields: {} }));
-  await seed((d) => d.collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {}, updatedBy: "a", updatedAt: "x" }));
+  await seed((d) => d.collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: "a", updatedAt: "x" }));
   await seed((d) => d.collection("secure").doc("signature").set({ dataUrl: "data:x", updatedBy: "a", updatedAt: "x" }));
   await assertFails(db(GONE).collection("bldraft").where("ownerUid", "==", GONE.uid).get());
   await assertFails(db(GONE).collection("bldraft").doc(jobId(GONE, "J1")).get());
@@ -117,7 +119,8 @@ test("a deactivated person is blocked everywhere but can still read their own pr
   await assertFails(db(GONE).collection("notifications").where("userUid", "==", GONE.uid).get());
   await assertFails(db(GONE).collection("notifications").doc("n1").update({ read: true }));
   await assertFails(db(GONE).collection("users").doc("gone").collection("lanes").doc("L1").get());
-  await assertFails(db(GONE).collection("systemSettings").doc("billTemplate").get());
+  await assertFails(db(GONE).collection("bltemplates").doc("t1").get());
+  await assertFails(db(GONE).collection("bltemplates").get());
   await assertFails(db(GONE).collection("secure").doc("signature").get());
   await assertSucceeds(db(GONE).collection("users").doc("gone").get());
 });
@@ -129,7 +132,7 @@ test("a deactivated administrator is blocked too", async () => {
   await assertFails(db(ADMIN2).collection("users").get());
   await assertFails(bl(ADMIN2, ANNA, "J1").update({ sign: "true", signedBy: ADMIN2.email, signedAt: "x" }));
   await assertFails(db(ADMIN2).collection("notifications").doc("n").set(note(ANNA)));
-  await assertFails(db(ADMIN2).collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {} }));
+  await assertFails(db(ADMIN2).collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: ADMIN2.email, updatedAt: "x" }));
 });
 
 // --------------------------------------------------------------- profiles
@@ -275,6 +278,39 @@ test("B/L content: attached sheets, flags and size limits", async () => {
   await assertSucceeds(col.doc(jobId(ANNA, "C18")).set(job(ANNA, "C18", { createdAt: new Date(), updatedAt: "2026-11-26T10:00:00Z" })));
 });
 
+test("templateId: staff set it on create and update of their own unsigned B/L; type and size limited", async () => {
+  const col = db(ANNA).collection("bldraft");
+  await assertSucceeds(col.doc(jobId(ANNA, "T1")).set(job(ANNA, "T1", { templateId: "layout-1" })));
+  await assertSucceeds(col.doc(jobId(ANNA, "T1b")).set(job(ANNA, "T1b", { templateId: "" }))); // empty = standard
+  await assertSucceeds(col.doc(jobId(ANNA, "T1c")).set(job(ANNA, "T1c", { templateId: "x".repeat(80) })));
+  await assertFails(col.doc(jobId(ANNA, "T2")).set(job(ANNA, "T2", { templateId: "x".repeat(81) })));
+  await assertFails(col.doc(jobId(ANNA, "T3")).set(job(ANNA, "T3", { templateId: 5 })));
+  await assertFails(col.doc(jobId(ANNA, "T4")).set(job(ANNA, "T4", { templateId: null })));
+  await assertFails(col.doc(jobId(ANNA, "T5")).set(job(ANNA, "T5", { templateId: ["a"] })));
+  await assertFails(col.doc(jobId(ANNA, "T6")).set(job(ANNA, "T6", { templateId: { a: 1 } })));
+  const ref = bl(ANNA, ANNA, "T1");
+  await assertSucceeds(ref.update({ templateId: "layout-2", lastEdited: ANNA.email }));
+  await assertFails(ref.update({ templateId: "x".repeat(81), lastEdited: ANNA.email }));
+  await assertFails(ref.update({ templateId: 7, lastEdited: ANNA.email }));
+  await assertFails(ref.update({ templateId: true, lastEdited: ANNA.email }));
+  await assertFails(bl(BOB, ANNA, "T1").update({ templateId: "mine", lastEdited: BOB.email })); // not Bob's B/L
+});
+
+test("templateId: the admin cannot change it, and a signed or approved B/L locks it for its owner", async () => {
+  await putJob(ANNA, "J1", { templateId: "layout-1" });
+  await assertFails(bl(ADMIN, ANNA, "J1").update({ templateId: "other" }));
+  await assertFails(bl(ADMIN, ANNA, "J1").update({ templateId: "other", status: "approved", approvedBy: ADMIN.email, approvedAt: "x" }));
+  await assertFails(bl(ADMIN, ANNA, "J1").update({ templateId: null }));
+  await assertSucceeds(bl(ADMIN, ANNA, "J1").update({ status: "approved", approvedBy: ADMIN.email, approvedAt: "x" })); // untouched templateId is fine
+  await assertFails(bl(ANNA, ANNA, "J1").update({ templateId: "other", lastEdited: ANNA.email })); // approved: content locked
+  await putJob(ANNA, "J2", { templateId: "layout-1", sign: "true", signedBy: ADMIN.email, signedAt: "x" });
+  await assertFails(bl(ANNA, ANNA, "J2").update({ templateId: "other", lastEdited: ANNA.email })); // signed
+  await assertFails(bl(ANNA, ANNA, "J2").set(job(ANNA, "J2", { templateId: "other" })));
+  await putJob(ANNA, "J3");
+  await assertSucceeds(bl(ANNA, ANNA, "J3").update({ templateId: "first", lastEdited: ANNA.email })); // added later to an old B/L
+  await assertSucceeds(bl(ANNA, ANNA, "J3").update({ Consignor: "other edit", lastEdited: ANNA.email })); // and keeps working
+});
+
 // A real B/L has every field filled. Firestore lets a rule evaluate only 1000 expressions, so these
 // guard against the rules growing past that budget (a refusal here would mean real saves fail).
 const FIELDS = ["Consignor", "Consignee", "NotifyParty", "DeliveryAgent", "ContainerNo", "Marks", "Description", "GrossWeight", "Measurement",
@@ -285,7 +321,7 @@ const SHEETS30 = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, marks: "m", 
 const fullJob = (p, jobNo, extra = {}) =>
   job(p, jobNo, {
     ...Object.fromEntries(FIELDS.map((k) => [k, "value of " + k])),
-    typeText: "original", showSignature: true, showStamp: true, status: "pending",
+    typeText: "original", showSignature: true, showStamp: true, status: "pending", templateId: "x".repeat(80),
     attachedSheets: SHEETS30, createdAt: new Date(), updatedAt: "2026-11-26T10:00:00Z", ...extra,
   });
 
@@ -612,26 +648,60 @@ test("suggestion history and address book: shape and size limits, owner may dele
   await assertSucceeds(lanes.doc("L1").delete());
 });
 
-// ---------------------------------------------- print template and signature
-const tpl = { image: "data:image/png;base64,AAAA", layout: { a: { x: 1 } }, updatedBy: "admin@gmail.com", updatedAt: "x" };
+// ------------------------------------------------------- print layouts (bltemplates)
+const tpl = (extra = {}) => ({ name: "Layout A", pages: { bl: { image: "data:image/jpeg;base64,AAAA", fields: { a: { x: 1 } } }, attached: { fields: {} } }, updatedBy: ADMIN.email, updatedAt: "x", ...extra });
 
-test("print template: any active person reads, only the admin writes, size and shape limited", async () => {
-  const ref = (p) => db(p).collection("systemSettings").doc("billTemplate");
-  await assertSucceeds(ref(ADMIN).set(tpl));
-  await assertSucceeds(ref(ANNA).get());
-  await assertSucceeds(ref(ADMIN2).get());
-  await assertFails(ref(ANNA).set(tpl));
-  await assertFails(ref(ANNA).update({ layout: {} }));
+test("print layouts: any active person reads; only the admin creates, updates and deletes", async () => {
+  const ref = (p, id = "t1") => db(p).collection("bltemplates").doc(id);
+  await assertSucceeds(ref(ADMIN).set(tpl()));
+  await assertSucceeds(ref(ADMIN2, "t2").set(tpl({ updatedBy: ADMIN2.email }))); // a second admin writes under their own e-mail
+  for (const p of [ANNA, BOB, ADMIN, ADMIN2]) {
+    await assertSucceeds(ref(p).get());
+    await assertSucceeds(db(p).collection("bltemplates").get());
+  }
+  await assertSucceeds(ref(ANNA, "missing").get()); // an active person may ask about a missing id
+  // staff cannot write in any way
+  await assertFails(ref(ANNA, "t9").set(tpl({ updatedBy: ANNA.email })));
+  await assertFails(ref(ANNA).update({ name: "Hacked" }));
+  await assertFails(ref(ANNA).set(tpl({ updatedBy: ANNA.email })));
   await assertFails(ref(BOB).delete());
-  await assertFails(ref(ADMIN).set({ ...tpl, evil: 1 })); // unknown key
-  await assertFails(ref(ADMIN).set({ ...tpl, image: "x".repeat(900001) })); // too big
-  await assertSucceeds(ref(ADMIN).set({ ...tpl, image: "x".repeat(900000) })); // exactly at the limit
-  await assertFails(ref(ADMIN).set({ ...tpl, image: 12 })); // not a string
-  await assertFails(ref(ADMIN).set({ ...tpl, layout: "not a map" }));
-  await assertFails(ref(ADMIN).set({ ...tpl, layout: [1, 2] }));
-  await assertSucceeds(ref(ADMIN).update({ layout: { b: 1 }, updatedAt: "y" }));
-  await assertFails(db(ADMIN).collection("systemSettings").doc("other").set(tpl)); // only billTemplate exists
-  await assertFails(db(ANNA).collection("systemSettings").doc("other").get());
+  // the admin edits and deletes
+  await assertSucceeds(ref(ADMIN).update({ name: "Renamed", updatedBy: ADMIN.email, updatedAt: "y" }));
+  await assertSucceeds(ref(ADMIN, "t3").set(tpl({ updatedAt: new Date() })));
+  await assertSucceeds(ref(ADMIN2, "t2").delete());
+  await assertSucceeds(ref(ADMIN, "t3").delete());
+});
+
+test("print layouts: the admin cannot write extra keys, a bad name, a bad pages value or somebody else's e-mail", async () => {
+  const ref = db(ADMIN).collection("bltemplates").doc("t1");
+  await assertFails(ref.set(tpl({ evil: 1 })));
+  await assertFails(ref.set(tpl({ name: "x".repeat(81) })));
+  await assertSucceeds(ref.set(tpl({ name: "x".repeat(80) }))); // exactly at the limit
+  await assertSucceeds(ref.set(tpl({ name: "x" })));
+  await assertFails(ref.set(tpl({ name: "" })));
+  await assertFails(ref.set(tpl({ name: 12 })));
+  await assertFails(ref.set(tpl({ name: ["a"] })));
+  const noName = tpl();
+  delete noName.name;
+  await assertFails(ref.set(noName));
+  await assertFails(ref.set(tpl({ pages: "not a map" })));
+  await assertFails(ref.set(tpl({ pages: [1, 2] })));
+  await assertFails(ref.set(tpl({ pages: null })));
+  const noPages = tpl();
+  delete noPages.pages;
+  await assertFails(ref.set(noPages));
+  await assertFails(ref.set(tpl({ updatedBy: ADMIN2.email }))); // not their own e-mail
+  await assertFails(ref.set(tpl({ updatedBy: "someone@else.com" })));
+  await assertFails(ref.set(tpl({ updatedBy: null })));
+  const noBy = tpl();
+  delete noBy.updatedBy;
+  await assertFails(ref.set(noBy));
+  await assertFails(ref.set(tpl({ updatedAt: 12 })));
+  await assertFails(ref.update({ evil: 1 }));
+  await assertSucceeds(ref.set(tpl()));
+  await assertFails(ref.update({ updatedBy: ADMIN2.email }));
+  await assertFails(ref.update({ name: "" }));
+  await assertSucceeds(ref.update({ pages: { bl: { fields: {} } }, updatedAt: "z" }));
 });
 
 test("signature image: everyone active reads, only the admin writes, size limited", async () => {
@@ -644,10 +714,11 @@ test("signature image: everyone active reads, only the admin writes, size limite
   await assertFails(db(ADMIN).collection("secure").doc("signature").set({ ...sig, evil: 1 }));
 });
 
-test("the old bltemplates collection is gone, and any other path is closed", async () => {
-  await assertFails(db(ADMIN).collection("bltemplates").doc("t1").set({ name: "L", pages: {}, updatedBy: "a", updatedAt: "x" }));
-  await seed((d) => d.collection("bltemplates").doc("t1").set({ name: "L" }));
-  await assertFails(db(ANNA).collection("bltemplates").get());
+test("any other path is closed", async () => {
+  await assertFails(db(ADMIN).collection("systemSettings").doc("billTemplate").set({ image: "data:x", layout: {}, updatedBy: ADMIN.email, updatedAt: "x" })); // replaced by bltemplates
+  await assertFails(db(ADMIN).collection("systemSettings").doc("billTemplate").get());
+  await assertFails(db(ADMIN).collection("bltemplates").doc("t1").collection("sub").doc("x").set({ a: 1 })); // no sub-collections
+  await assertFails(db(ANNA).collection("bltemplates").doc("t1").collection("sub").doc("x").get());
   await assertFails(db(ADMIN).collection("anything").doc("x").set({ a: 1 }));
   await assertFails(db(ADMIN).collection("secure").doc("other").set({ a: 1 }));
   for (const c of ["user", "appUsers", "consignorProfiles"]) await assertFails(db(ADMIN).collection(c).doc("x").get()); // removed collections

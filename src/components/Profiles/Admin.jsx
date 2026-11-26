@@ -4,79 +4,21 @@ import Account from "../Account";
 import { UserAuth } from "../../context/AuthContext";
 import { approveJob, requestRevision, revokeApproval, subscribeAllJobs } from "../../services/jobs";
 import { sendRevisionNotice } from "../../services/notifications";
-import { loadTemplate, saveTemplate } from "../../services/settings";
 import { generatePassword, inviteUser, sendPasswordReset, setActive, setRole, subscribeUsers } from "../../services/users";
 import { messageOf } from "../../services/errors";
-import { compressImage } from "../../utils/image";
-import { ComponentToPrint } from "../ComponentToPrint/ComponentToPrint";
+import TemplateDesigner from "../Designer/TemplateDesigner";
+import { JobPages, ScaledBox, sheetsOf } from "../PagePreview/PagePreview";
+import { useTemplates } from "../../hooks/useTemplates";
+import { useSignature } from "../../hooks/useSignature";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
 import AdminList from "../AdminList";
-import { AttachedSheet } from "../AttachedSheet/AttachedSheet";
-
-const DEFAULT_LAYOUT = {
-  MTDNo: { top: 48, left: 600, width: 160, height: 22 },
-  ShipmentRef: { top: 72, left: 600, width: 190, height: 22 },
-  Consignor: { top: 72, left: 20, width: 390, height: 26 },
-  Consignee: { top: 157, left: 20, width: 390, height: 28 },
-  NotifyParty: { top: 239, left: 20, width: 390, height: 28 },
-  PlaceOfAcceptance: { top: 325, left: 20, width: 220, height: 26 },
-  DateOfAcceptance: { top: 325, left: 250, width: 170, height: 26 },
-  PortOfLoading: { top: 365, left: 20, width: 170, height: 26 },
-  PortOfDischarge: { top: 365, left: 203, width: 170, height: 26 },
-  VesselVoyage: { top: 403, left: 20, width: 330, height: 26 },
-  PlaceOfDelivery: { top: 440, left: 20, width: 220, height: 26 },
-  DateOfDelivery: { top: 440, left: 250, width: 170, height: 26 },
-  ModeOfTransport: { top: 440, left: 400, width: 130, height: 26 },
-  Route: { top: 440, left: 590, width: 150, height: 26 },
-  ContainerNo: { top: 488, left: 20, width: 190, height: 26 },
-  Marks: { top: 488, left: 135, width: 250, height: 26 },
-  Description: { top: 492, left: 285, width: 420, height: 26 },
-  GrossWeight: { top: 486, left: 555, width: 120, height: 26 },
-  Measurement: { top: 486, left: 685, width: 120, height: 26 },
-  DeliveryAgent: { top: 874, left: 20, width: 260, height: 26 },
-  FreightAmount: { top: 872, left: 400, width: 130, height: 26 },
-  NumberOfBl: { top: 874, left: 575, width: 130, height: 26 },
-  PlaceAndDate: { top: 873, left: 635, width: 170, height: 26 },
-  FreightPayable: { top: 930, left: 400, width: 180, height: 26 },
-};
-
-const TEMPLATE_SAMPLE_VALUES = {
-  MTDNo: "MTD-2775",
-  ShipmentRef: "SH-2775",
-  Consignor: "BlueDiamond Logistics Pvt. Ltd.",
-  Consignee: "North Harbor Traders",
-  NotifyParty: "OceanOps Ltd",
-  PlaceOfAcceptance: "Mumbai",
-  DateOfAcceptance: "21/08/2028",
-  PortOfLoading: "Jebel Ali",
-  PortOfDischarge: "Hamburg",
-  VesselVoyage: "MV Horizon 09",
-  PlaceOfDelivery: "Hamburg Port",
-  DateOfDelivery: "30/08/2028",
-  ModeOfTransport: "Sea",
-  Route: "Via Suez",
-  ContainerNo: "CMAU 612345-7",
-  Marks: "BLD-2775/01",
-  Description: "Machinery and spare components",
-  GrossWeight: "12,470 KG",
-  Measurement: "18.50 CBM",
-  DeliveryAgent: "BlueOcean Freight Co.",
-  FreightAmount: "USD 4,850",
-  NumberOfBl: "03",
-  PlaceAndDate: "Mumbai / 21-08-2028",
-  FreightPayable: "Collect",
-};
 
 const Admin = () => {
   const { user, role, loading } = UserAuth();
   const [BlDrafts, setBlDrafts] = useState([]);
   const [currJobSnapshot, setCurrJob] = useState({});
   const [SearchText, setSearchText] = useState("");
-  const [templateImage, setTemplateImage] = useState("");
-  const [templateLayout, setTemplateLayout] = useState(DEFAULT_LAYOUT);
-  const [selectedTemplateField, setSelectedTemplateField] = useState("Consignor");
-  const previewContainerRef = useRef(null);
   const [showApprovalModal, setShowApprovalModal] = useState(false);
   const [approvalSnapshot, setSelectedApprovalJob] = useState(null);
   const [activeAdminSection, setActiveAdminSection] = useState("document-setup");
@@ -95,120 +37,8 @@ const Admin = () => {
   const [newUserRole, setNewUserRole] = useState("user");
   const [selectedUserEmail, setSelectedUserEmail] = useState("");
 
-  const loadTemplateConfig = async () => {
-    try {
-      const data = await loadTemplate();
-      if (data?.image) setTemplateImage(data.image);
-      if (data?.layout) setTemplateLayout({ ...DEFAULT_LAYOUT, ...data.layout });
-    } catch (error) {
-      console.error("Template config unavailable", error);
-    }
-  };
-
-  useEffect(() => {
-    if (role === "admin") loadTemplateConfig();
-  }, [role]);
-
-  const handleTemplateUpload = async (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    try {
-      const { dataUrl } = await compressImage(file, { maxWidth: 1240, maxChars: 850000 });
-      setTemplateImage(dataUrl);
-      await saveTemplate({ image: dataUrl, layout: templateLayout }, user.email);
-      toast("New template image saved for the next user session");
-    } catch (error) {
-      toast(messageOf(error));
-    }
-  };
-
-  const updateTemplateLayout = (field, axis, value) => {
-    const parsedValue = Number(value) || 0;
-    setTemplateLayout((prev) => ({
-      ...prev,
-      [field]: {
-        ...(prev[field] || DEFAULT_LAYOUT[field] || { top: 0, left: 0 }),
-        [axis]: parsedValue,
-      },
-    }));
-  };
-
-  const moveTemplateField = (field, deltaLeft = 0, deltaTop = 0) => {
-    setTemplateLayout((prev) => {
-      const current = prev[field] || DEFAULT_LAYOUT[field] || { top: 0, left: 0, width: 120, height: 26 };
-      return {
-        ...prev,
-        [field]: {
-          ...current,
-          top: (current.top ?? 0) + deltaTop,
-          left: (current.left ?? 0) + deltaLeft,
-        },
-      };
-    });
-  };
-
-  const beginFieldInteraction = (field, mode, event) => {
-    if (!event) return;
-    event.preventDefault();
-    event.stopPropagation();
-
-    const current = templateLayout[field] || DEFAULT_LAYOUT[field] || { top: 0, left: 0, width: 140, height: 28 };
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const initial = { ...current };
-
-    const handlePointerMove = (moveEvent) => {
-      const deltaX = moveEvent.clientX - startX;
-      const deltaY = moveEvent.clientY - startY;
-
-      setTemplateLayout((prev) => {
-        const next = prev[field] || DEFAULT_LAYOUT[field] || { top: 0, left: 0, width: 140, height: 28 };
-        const updated = { ...next };
-
-        if (mode === "move") {
-          updated.left = Math.max(0, (initial.left ?? 0) + deltaX);
-          updated.top = Math.max(0, (initial.top ?? 0) + deltaY);
-        } else {
-          updated.width = Math.max(80, (initial.width ?? 120) + deltaX);
-          updated.height = Math.max(18, (initial.height ?? 28) + deltaY);
-        }
-
-        return {
-          ...prev,
-          [field]: updated,
-        };
-      });
-    };
-
-    const handlePointerUp = () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerUp);
-    };
-
-    setSelectedTemplateField(field);
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", handlePointerUp);
-  };
-
-  const resetFieldLayout = (field) => {
-    setTemplateLayout((prev) => ({
-      ...prev,
-      [field]: { ...DEFAULT_LAYOUT[field] },
-    }));
-  };
-
-  const resetAllLayout = () => {
-    setTemplateLayout(DEFAULT_LAYOUT);
-  };
-
-  const saveTemplateLayout = async () => {
-    try {
-      await saveTemplate({ image: templateImage, layout: templateLayout }, user.email);
-      toast("Template alignment saved successfully");
-    } catch (error) {
-      toast(messageOf(error));
-    }
-  };
+  const { get: getTemplate } = useTemplates();
+  const signatureSrc = useSignature();
 
   // Admin-only listeners: never started for anybody else (or while the profile is loading).
   useEffect(() => {
@@ -441,246 +271,49 @@ const Admin = () => {
           theme="dark"
         />
 
-        <header className="sticky top-0 z-20 mb-6 rounded-[30px] border border-slate-200 bg-white/90 p-4 shadow-xl shadow-slate-200/60 backdrop-blur-sm">
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-lg font-bold text-white shadow-sm">
-                BD
-              </div>
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-500">Admin dashboard</p>
-                <h2 className="mt-1 text-2xl font-bold text-slate-900">BlueDiamond Control Center</h2>
-              </div>
-            </div>
+        <Account />
+        <div className="mx-auto max-w-[1600px] px-4 pt-4">
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 lg:hidden"
+              aria-label={menuOpen ? "Collapse menu" : "Expand menu"}
+            >
+              <span>{menuOpen ? "Close" : "Menu"}</span>
+              <span>☰</span>
+            </button>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-300 lg:hidden"
-                aria-label={menuOpen ? "Collapse menu" : "Expand menu"}
-              >
-                <span>{menuOpen ? "Close" : "Menu"}</span>
-                <span>☰</span>
-              </button>
-
-              <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
-                {[
-                  { key: "document-setup", label: "Document setup", accent: "bg-blue-600 text-white border-blue-600" },
-                  { key: "approval-queue", label: "Approval queue", accent: "bg-amber-500 text-white border-amber-500" },
-                  { key: "user-management", label: "User management", accent: "bg-violet-600 text-white border-violet-600" },
-                ].map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => setActiveAdminSection(item.key)}
-                    className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
+            <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
+              {[
+                  { key: "document-setup", label: "Document setup" },
+                  { key: "approval-queue", label: "Approval queue" },
+                  { key: "user-management", label: "User management" },
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveAdminSection(item.key)}
+                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
                       activeAdminSection === item.key
-                        ? item.accent
-                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100"
+                        ? "border-blue-600 bg-blue-600 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </nav>
-            </div>
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
 
-            <div className="flex items-center gap-3">
-              <div className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-700">
-                {pendingDrafts.length} pending
-              </div>
-              <Account />
+            <div className="ml-auto rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-700">
+              {pendingDrafts.length} pending
             </div>
           </div>
-        </header>
 
         <div className="space-y-6">
 
           {activeAdminSection === "document-setup" ? (
-            <div className="space-y-6">
-              <div className="panel">
-                <div className="mb-4 flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-blue-600">Section 1</p>
-                    <h3 className="mt-1 text-xl font-bold text-slate-900">Document setup</h3>
-                  </div>
-                </div>
-
-                <div className="mb-5 rounded-2xl border border-slate-200 bg-white p-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">Template image</p>
-                      <h5 className="mt-1 text-lg font-bold text-slate-900">Upload a new bill background</h5>
-                    </div>
-                    <label className="primary-button cursor-pointer">
-                      <input type="file" accept="image/*" className="hidden" onChange={handleTemplateUpload} />
-                      Upload image
-                    </label>
-                  </div>
-
-                  {templateImage && (
-                    <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
-                      <img src={templateImage} alt="Bill template preview" className="h-28 w-full rounded-lg object-cover" />
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                  <div className="mb-3 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                    <div>
-                      <h5 className="text-lg font-bold text-slate-900">Fine tune field placement</h5>
-                      <p className="mt-1 text-sm text-slate-500">
-                        Pick a field, adjust it with quick nudges, then save once.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={resetAllLayout} className="secondary-button">Reset all</button>
-                      <button type="button" onClick={saveTemplateLayout} className="primary-button">Save alignment</button>
-                    </div>
-                  </div>
-
-                  <div className="mb-4 flex flex-wrap gap-2">
-                    {Object.keys(DEFAULT_LAYOUT).map((field) => (
-                      <button
-                        key={field}
-                        type="button"
-                        onClick={() => setSelectedTemplateField(field)}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.12em] transition ${
-                          selectedTemplateField === field
-                            ? "border-blue-500 bg-blue-50 text-blue-700"
-                            : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300"
-                        }`}
-                      >
-                        {field}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="rounded-xl border border-blue-100 bg-blue-50 p-4">
-                    <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-[0.15em] text-slate-500">Selected field</p>
-                        <h6 className="mt-1 text-lg font-bold text-slate-900">{selectedTemplateField}</h6>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => resetFieldLayout(selectedTemplateField)}
-                        className="secondary-button"
-                      >
-                        Reset this field
-                      </button>
-                    </div>
-
-                    <div className="mb-4 flex flex-wrap gap-2">
-                      <button type="button" onClick={() => moveTemplateField(selectedTemplateField, 0, -5)} className="secondary-button !px-3 !py-2 text-xs">↑</button>
-                      <button type="button" onClick={() => moveTemplateField(selectedTemplateField, 0, 5)} className="secondary-button !px-3 !py-2 text-xs">↓</button>
-                      <button type="button" onClick={() => moveTemplateField(selectedTemplateField, -5, 0)} className="secondary-button !px-3 !py-2 text-xs">←</button>
-                      <button type="button" onClick={() => moveTemplateField(selectedTemplateField, 5, 0)} className="secondary-button !px-3 !py-2 text-xs">→</button>
-                    </div>
-
-                    <div
-                      ref={previewContainerRef}
-                      className="relative mx-auto overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-inner"
-                      style={{ width: "100%", maxWidth: "760px", aspectRatio: "21 / 29.7" }}
-                    >
-                      {templateImage ? (
-                        <img src={templateImage} alt="Bill template preview" className="h-full w-full object-contain" />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-slate-100 text-sm text-slate-500">
-                          Upload a template image to begin.
-                        </div>
-                      )}
-
-                      {Object.keys(DEFAULT_LAYOUT).map((field) => {
-                        const bounds = templateLayout[field] || DEFAULT_LAYOUT[field];
-                        const isSelected = selectedTemplateField === field;
-
-                        return (
-                          <div
-                            key={field}
-                            onPointerDown={(event) => beginFieldInteraction(field, "move", event)}
-                            onClick={() => setSelectedTemplateField(field)}
-                            className={`absolute flex cursor-move flex-col justify-between overflow-hidden rounded-md border bg-white/85 px-2 py-1 shadow-md transition ${
-                              isSelected ? "border-blue-500 ring-2 ring-blue-200" : "border-slate-300"
-                            }`}
-                            style={{
-                              top: `${bounds.top ?? 0}px`,
-                              left: `${bounds.left ?? 0}px`,
-                              width: `${bounds.width ?? 140}px`,
-                              height: `${bounds.height ?? 28}px`,
-                            }}
-                          >
-                            <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-slate-500">{field}</span>
-                            <span className="truncate text-[10px] text-slate-700">
-                              {TEMPLATE_SAMPLE_VALUES[field] || "Sample value"}
-                            </span>
-                            <div
-                              onPointerDown={(event) => beginFieldInteraction(field, "resize", event)}
-                              className="absolute -bottom-1 -right-1 h-3 w-3 cursor-se-resize rounded-full border border-slate-600 bg-white shadow-sm"
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-2">
-                      {Object.keys(DEFAULT_LAYOUT).map((field) => (
-                        <div
-                          key={field}
-                          onClick={() => setSelectedTemplateField(field)}
-                          className={`cursor-pointer rounded-xl border p-3 transition ${
-                            selectedTemplateField === field
-                              ? "border-blue-500 bg-blue-50"
-                              : "border-slate-200 bg-slate-50 hover:border-slate-300"
-                          }`}
-                        >
-                          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.15em] text-slate-500">{field}</p>
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="text-xs text-slate-600">
-                              <span className="mb-1 block">Top</span>
-                              <input
-                                type="number"
-                                className="input-field !py-2 !px-2 text-xs"
-                                value={templateLayout[field]?.top ?? DEFAULT_LAYOUT[field].top}
-                                onChange={(e) => updateTemplateLayout(field, "top", e.target.value)}
-                              />
-                            </label>
-                            <label className="text-xs text-slate-600">
-                              <span className="mb-1 block">Left</span>
-                              <input
-                                type="number"
-                                className="input-field !py-2 !px-2 text-xs"
-                                value={templateLayout[field]?.left ?? DEFAULT_LAYOUT[field].left}
-                                onChange={(e) => updateTemplateLayout(field, "left", e.target.value)}
-                              />
-                            </label>
-                            <label className="text-xs text-slate-600">
-                              <span className="mb-1 block">Width</span>
-                              <input
-                                type="number"
-                                className="input-field !py-2 !px-2 text-xs"
-                                value={templateLayout[field]?.width ?? DEFAULT_LAYOUT[field].width}
-                                onChange={(e) => updateTemplateLayout(field, "width", e.target.value)}
-                              />
-                            </label>
-                            <label className="text-xs text-slate-600">
-                              <span className="mb-1 block">Height</span>
-                              <input
-                                type="number"
-                                className="input-field !py-2 !px-2 text-xs"
-                                value={templateLayout[field]?.height ?? DEFAULT_LAYOUT[field].height}
-                                onChange={(e) => updateTemplateLayout(field, "height", e.target.value)}
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <TemplateDesigner />
           ) : activeAdminSection === "user-management" ? (
             <div className="space-y-6">
               <div className="panel">
@@ -1118,13 +751,22 @@ const Admin = () => {
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <ComponentToPrint {...selectedApprovalJob} templateImage={templateImage} layout={templateLayout} />
+                    <div className="overflow-hidden rounded border border-slate-300">
+                      <ScaledBox pages={1 + sheetsOf(selectedApprovalJob).length}>
+                        <JobPages
+                          job={selectedApprovalJob}
+                          template={getTemplate(selectedApprovalJob.templateId)}
+                          signatureSrc={signatureSrc}
+                        />
+                      </ScaledBox>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
         )}
+        </div>
         </div>
       </div>
     );

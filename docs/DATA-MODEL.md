@@ -16,7 +16,8 @@ Content fields (strings unless noted), written by the owner:
 JobNo, Consignor, Consignee, NotifyParty, MTDNo, ShipmentRef, PlaceOfAcceptance, DateOfAcceptance, PortOfLoading, PortOfDischarge, VesselVoyage, PlaceOfDelivery, DateOfDelivery, ModeOfTransport, Route, ContainerNo, Marks, Description, GrossWeight, Measurement, DeliveryAgent, FreightAmount, NumberOfBl, PlaceAndDate, FreightPayable,
 attachedSheetMarks, attachedSheetDescription (legacy mirrors of sheet 1),
 attachedSheets: list of `{ id (number or string), marks (string), description (string) }`,
-typeText: "" | "bl" | "original", showSignature: bool, showStamp: bool.
+typeText: "" | "bl" | "original", showSignature: bool, showStamp: bool,
+templateId (optional string, <= 80 chars): id of the print layout `bltemplates/{id}` chosen for this B/L; absent or unknown = the built-in Standard layout.
 
 System fields:
 - jobKey = JobNo.trim().lower()  (search key)
@@ -28,6 +29,7 @@ System fields:
 
 Permissions:
 - Read/list: the admin; or the CURRENT owner (queries must filter `ownerUid == uid`).
+- `templateId` is content: staff may set/change it while the B/L is unsigned and not approved (same lock as every content field); the admin can never change it.
 - Staff (role user, active): create with `ownerUid == own uid`, `sign == "false"`, `lastEdited == own e-mail`, id starting with their uid + "__"; update only while `sign` is not true, never changing ownerUid/ownerEmail/JobNo/jobKey/approved*/revision*/sign/signedBy/signedAt; allowed `status` values on a staff write: "pending" (re-submit after a revision). No delete.
 - Admin: update only `sign, signedBy, signedAt, status, approvedBy, approvedAt, revisionComment, revisionAssignedTo, ownerUid, ownerEmail, updatedAt`. Signing requires `signedBy == own e-mail`. A new `ownerUid` must belong to an ACTIVE profile with role "user". Admin cannot create, edit content or delete.
 
@@ -42,8 +44,9 @@ Permissions:
 ## users/{uid}/parties/{partyId}  (private address book)
 `{ key, name, text, n, j }`. Only that person.
 
-## systemSettings/billTemplate
-`{ image: data-URL string (<= 900000 chars), layout: map, updatedBy, updatedAt }`. Read: any active person. Write: admin.
+## bltemplates/{id}  (print layouts)
+`{ name (string, 1..80 chars), pages: { bl: { image?, fields, stamp?, signature?, statics? }, attached: { ... } }, updatedBy (admin's own e-mail), updatedAt }`. `image` is a JPEG data-URL scan (up to two per layout), so the document size is bounded only by Firestore's 1 MiB limit; the rules check that `pages` is a map but cannot inspect its contents. A B/L refers to a layout through its `templateId`. Replaces the former single `systemSettings/billTemplate` (removed).
+- Read: any active person. Create/update/delete: admin only; no other keys than `name, pages, updatedBy, updatedAt`.
 
 ## secure/signature
 `{ dataUrl: string (<= 120000 chars), updatedBy, updatedAt }`. Read: any active person. Write: admin.

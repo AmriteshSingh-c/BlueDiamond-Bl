@@ -55,58 +55,43 @@ const User = () => {
   if (user && role === "user") {
     return (
       <div className="pb-10">
-        <header className="sticky top-0 z-20 mb-6 rounded-[30px] border border-slate-200 bg-white/90 p-4 shadow-xl shadow-slate-200/60 backdrop-blur-sm">
-          <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-lg font-bold text-white shadow-sm">
-                BL
-              </div>
-              <div>
-                <p className="text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-500">Operations</p>
-                <h2 className="mt-1 text-2xl font-bold text-slate-900">House B/L Portal</h2>
-              </div>
-            </div>
+        <Account />
+        <div className="mx-auto max-w-[1600px] px-4 pt-4">
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 lg:hidden"
+              aria-label={menuOpen ? "Collapse menu" : "Expand menu"}
+            >
+              <span>{menuOpen ? "Close" : "Menu"}</span>
+              <span>☰</span>
+            </button>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMenuOpen((prev) => !prev)}
-                className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 transition hover:border-slate-300 lg:hidden"
-                aria-label={menuOpen ? "Collapse menu" : "Expand menu"}
-              >
-                <span>{menuOpen ? "Close" : "Menu"}</span>
-                <span>☰</span>
-              </button>
-
-              <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
-                {[
-                  { key: "workspace", label: "Draft workspace", accent: "bg-blue-600 text-white border-blue-600" },
-                  { key: "notifications", label: "Revision center", accent: "bg-amber-500 text-white border-amber-500" },
-                ].map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => setActiveUserSection(item.key)}
-                    className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
+            <nav className={`${menuOpen ? "flex" : "hidden"} flex-wrap items-center gap-2 lg:flex`}>
+              {[
+                  { key: "workspace", label: "Draft workspace" },
+                  { key: "notifications", label: "Revision center" },
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveUserSection(item.key)}
+                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
                       activeUserSection === item.key
-                        ? item.accent
-                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100"
+                        ? "border-blue-600 bg-blue-600 text-white shadow-sm"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </nav>
-            </div>
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
 
-            <div className="flex items-center gap-3">
-              <div className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-semibold text-amber-700">
-                {unreadCount} unread
-              </div>
-              <Account />
+            <div className="ml-auto rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm font-semibold text-amber-700">
+              {unreadCount} unread
             </div>
           </div>
-        </header>
 
         <div className="space-y-6">
 
@@ -178,6 +163,7 @@ const User = () => {
           <div className={activeUserSection === "notifications" ? "hidden" : ""}>
             <EditComponent selectedJobNo={selectedJobNo} />
           </div>
+        </div>
         </div>
       </div>
     );

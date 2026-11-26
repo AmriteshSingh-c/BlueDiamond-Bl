@@ -14,7 +14,11 @@ import { toast } from "react-toastify";
 jest.mock("firebase/firestore", () => require("../../testHelpers/fakeFirebase").firestore);
 jest.mock("firebase/auth", () => require("../../testHelpers/fakeFirebase").auth);
 jest.mock("../../services/firebase", () => require("../../testHelpers/fakeFirebase").services);
-jest.mock("../../utils/image", () => ({ compressImage: jest.fn() }));
+// Image decoding needs a real browser canvas: the designer (the "Document setup" tab) gets fakes.
+jest.mock("../../utils/image", () => ({
+  compressImage: () => Promise.reject(new Error("not used here")),
+  loadLineMasks: () => Promise.resolve(null),
+}));
 // No printing happens on the admin screen; keep any print/iframe path inert.
 jest.mock("react-to-print", () => ({
   __esModule: true,
@@ -24,11 +28,12 @@ jest.mock("react-to-print", () => ({
 
 const fake = require("../../testHelpers/fakeFirebase");
 const { state, uidOf } = fake;
-const { compressImage } = require("../../utils/image");
 const jobsService = require("../../services/jobs");
 const App = require("../../App").default;
-const { ComponentToPrint } = require("../../components/ComponentToPrint/ComponentToPrint");
-const { AttachedSheet } = require("../../components/AttachedSheet/AttachedSheet");
+const { JobPages } = require("../../components/PagePreview/PagePreview");
+const { useSignature } = require("../../hooks/useSignature");
+const { useTemplates } = require("../../hooks/useTemplates");
+const { STANDARD_TEMPLATE } = require("../../templates/standard");
 
 // jsdom (Jest 27) has no window.crypto; the temporary-password generator needs it.
 if (!window.crypto || !window.crypto.getRandomValues) {
@@ -104,8 +109,16 @@ const job = (ownerEmail, jobNo, o = {}) => {
   return id;
 };
 
-const TEMPLATE = "data:image/jpeg;base64,TEMPLATEIMAGE";
+const TEMPLATE = "data:image/jpeg;base64,TEMPLATEIMAGE"; // scan of a saved print layout
 const SIGNATURE = "data:image/png;base64,SIGNATUREIMAGE";
+// bltemplates/{id} = { name, pages, updatedBy, updatedAt }
+const savedLayout = (fields, o = {}) => ({
+  name: "Wide letterhead",
+  pages: { bl: { image: TEMPLATE, fields, statics: [] } },
+  updatedBy: ADMIN_EMAIL,
+  updatedAt: "2026-03-01T00:00:00.000Z",
+  ...o,
+});
 
 async function openAdmin(path = "/admin") {
   state.currentUser = { uid: ADMIN_UID, email: ADMIN_EMAIL };
@@ -114,8 +127,9 @@ async function openAdmin(path = "/admin") {
       <App />
     </MemoryRouter>
   );
-  await screen.findByText("BlueDiamond Control Center");
+  await screen.findByRole("button", { name: "Approval queue" });
 }
+const ADMIN_SCREEN = { name: "Approval queue" }; // a button that exists only on the admin screen
 
 const goTo = (label) => userEvent.click(screen.getByRole("button", { name: label }));
 const openQueue = async () => {
@@ -149,7 +163,6 @@ const userRow = (email) => screen.getByText(email, { selector: "td" }).closest("
 let realConsoleError;
 beforeEach(() => {
   fake.reset();
-  compressImage.mockReset();
   realConsoleError = console.error;
   jest.spyOn(console, "error").mockImplementation((...args) => {
     const msg = String(args[0]);
@@ -175,10 +188,13 @@ afterEach(() => {
 describe("access to /admin", () => {
   test("an admin sees the dashboard with the three sections", async () => {
     await openAdmin();
-    expect(screen.getByRole("heading", { name: "Document setup" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Document setup" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approval queue" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "User management" })).toBeTruthy();
-    expect(screen.getByText(`${ADMIN_EMAIL}`, { exact: false })).toBeTruthy();
+    // the top bar says who is signed in and with which role
+    expect(screen.getByText(ADMIN_EMAIL)).toBeTruthy();
+    expect(screen.getByText("Administrator")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Logout" })).toBeTruthy();
   });
 
   test("a staff member who opens /admin is told they are not authorised", async () => {
@@ -191,7 +207,8 @@ describe("access to /admin", () => {
       </MemoryRouter>
     );
     await screen.findByText(/not authorized/i);
-    expect(screen.queryByText("BlueDiamond Control Center")).toBeNull();
+    expect(screen.queryByRole("button", ADMIN_SCREEN)).toBeNull();
+    expect(screen.queryByText("B/L layouts")).toBeNull(); // the designer is part of the admin screen
     expect(screen.queryByText("J1")).toBeNull();
   });
 
@@ -223,7 +240,7 @@ describe("access to /admin", () => {
     await settle(40);
     expect(screen.queryByText(/not authorized/i)).toBeNull();
     act(() => fake.releaseSnapshots());
-    await screen.findByText("BlueDiamond Control Center");
+    await screen.findByRole("button", ADMIN_SCREEN);
   });
 
   test("Logout signs the admin out and returns to the sign-in page", async () => {
@@ -236,34 +253,41 @@ describe("access to /admin", () => {
 
 // ============================================================ sections / menu
 describe("sections and navigation", () => {
-  test("starts on Document setup and switches between the three sections", async () => {
+  test("starts on Document setup (the layout designer) and switches between the three sections", async () => {
     await openAdmin();
-    expect(screen.getByRole("heading", { name: "Document setup" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "B/L layouts" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save layout" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Approval queue" })).toBeNull();
 
     goTo("Approval queue");
     expect(screen.getByRole("heading", { name: "Approval queue" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Approved jobs" })).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Document setup" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "B/L layouts" })).toBeNull();
 
     goTo("User management");
     expect(screen.getByRole("heading", { name: "User management" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Add user" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Approved jobs" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save layout" })).toBeNull();
 
     goTo("Document setup");
-    expect(screen.getByRole("heading", { name: "Document setup" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "B/L layouts" })).toBeTruthy();
   });
 
   test("the active section's button is highlighted, the others are not", async () => {
     await openAdmin();
     const setup = screen.getByRole("button", { name: "Document setup" });
     const queue = screen.getByRole("button", { name: "Approval queue" });
+    const users = screen.getByRole("button", { name: "User management" });
     expect(setup.className).toMatch(/bg-blue-600/);
-    expect(queue.className).not.toMatch(/bg-amber-500/);
+    expect(queue.className).not.toMatch(/bg-blue-600/);
+    expect(users.className).not.toMatch(/bg-blue-600/);
     goTo("Approval queue");
-    expect(queue.className).toMatch(/bg-amber-500/);
+    expect(queue.className).toMatch(/bg-blue-600/);
     expect(setup.className).not.toMatch(/bg-blue-600/);
+    goTo("User management");
+    expect(users.className).toMatch(/bg-blue-600/);
+    expect(queue.className).not.toMatch(/bg-blue-600/);
   });
 
   test("the mobile menu toggle collapses and expands the navigation", async () => {
@@ -615,8 +639,9 @@ describe("approving", () => {
   });
 
   test("Review opens a modal with a summary, a print preview and Approve job (no 'Save edits')", async () => {
-    state.data["systemSettings/billTemplate"] = { image: TEMPLATE, layout: {}, updatedBy: ADMIN_EMAIL };
-    job("anna@bd.test", "J1", { Consignor: "ACME EXPORTS", Consignee: "GLOBEX LLC", MTDNo: "MTD-77", ShipmentRef: "SH-9", NotifyParty: "OCEANOPS" });
+    // the B/L points at a saved layout: the preview prints with that layout's scan and boxes
+    state.data["bltemplates/wide"] = savedLayout({ Consignor: { x: 111, y: 222, w: 300, h: 40 } });
+    job("anna@bd.test", "J1", { Consignor: "ACME EXPORTS", Consignee: "GLOBEX LLC", MTDNo: "MTD-77", ShipmentRef: "SH-9", NotifyParty: "OCEANOPS", templateId: "wide" });
     await openQueue();
     await screen.findByText("J1");
     userEvent.click(within(rowFor("J1")).getByRole("button", { name: "Review" }));
@@ -630,11 +655,50 @@ describe("approving", () => {
     expect(within(modal).getAllByText("MTD-77").length).toBeGreaterThan(0);
     expect(within(modal).getAllByText("SH-9").length).toBeGreaterThan(0);
     expect(within(modal).getAllByText("OCEANOPS").length).toBeGreaterThan(0);
-    // the print preview (alt "unable" is the template picture inside ComponentToPrint) uses the saved template
-    await waitFor(() => expect(within(modal).getByAltText("unable").getAttribute("src")).toBe(TEMPLATE));
+    // the print preview (JobPages) uses the B/L's own layout: its scan and the box it moved Consignor to
+    await waitFor(() => expect(within(modal).getAllByAltText("Form background")[0].getAttribute("src")).toBe(TEMPLATE));
+    const consignor = modal.querySelector('[data-field="Consignor"]');
+    expect(consignor.textContent).toBe("ACME EXPORTS");
+    expect([consignor.style.left, consignor.style.top, consignor.style.width]).toEqual(["111px", "222px", "300px"]);
     userEvent.click(within(modal).getByRole("button", { name: "Close" }));
     expect(screen.queryByText("Job approval")).toBeNull();
     expect(state.writes).toEqual([]);
+  });
+
+  test("the review preview has the B/L page and one page per attached sheet, with the B/L's text in the boxes", async () => {
+    job("anna@bd.test", "J1", {
+      MTDNo: "MTD-77",
+      attachedSheets: [
+        { id: 1, marks: "MARKS-ONE", description: "DESC-ONE" },
+        { id: 2, marks: "MARKS-TWO", description: "DESC-TWO" },
+      ],
+    });
+    await openQueue();
+    await screen.findByText("J1");
+    userEvent.click(within(rowFor("J1")).getByRole("button", { name: "Review" }));
+    const modal = modalOf("Job approval");
+    expect(modal.querySelectorAll('img[alt="Form background"]')).toHaveLength(3); // B/L + 2 sheets
+    expect(modal.querySelector('[data-field="Consignor"]').textContent).toBe("Consignor of J1");
+    expect(modal.querySelector('[data-field="Description"]').textContent).toBe("Machinery");
+    const marks = Array.from(modal.querySelectorAll('[data-field="attachedSheetMarks"]')).map((e) => e.textContent);
+    const descs = Array.from(modal.querySelectorAll('[data-field="attachedSheetDescription"]')).map((e) => e.textContent);
+    expect(marks).toEqual(["MARKS-ONE", "MARKS-TWO"]);
+    expect(descs).toEqual(["DESC-ONE", "DESC-TWO"]);
+    // a pending B/L is not approved yet: draft stamp from "typeText", but no approval stamp or signature
+    expect(within(modal).getByText("BL DRAFT")).toBeTruthy();
+    expect(within(modal).queryByText("Approved")).toBeNull();
+    expect(within(modal).queryByAltText("approval signature")).toBeNull();
+  });
+
+  test("a B/L that points at a layout that was deleted previews with the Standard layout", async () => {
+    job("anna@bd.test", "J1", { templateId: "gone" });
+    await openQueue();
+    await screen.findByText("J1");
+    userEvent.click(within(rowFor("J1")).getByRole("button", { name: "Review" }));
+    const modal = modalOf("Job approval");
+    const box = STANDARD_TEMPLATE.pages.bl.fields.Consignor;
+    expect(modal.querySelector('[data-field="Consignor"]').style.left).toBe(`${box.x}px`);
+    expect(modal.querySelector('img[alt="Form background"]').getAttribute("src")).toBe(STANDARD_TEMPLATE.pages.bl.image);
   });
 
   test("Approve job in the modal approves with workflow fields only, closes the modal and moves the row", async () => {
@@ -1138,146 +1202,66 @@ describe("user management", () => {
 });
 
 // ============================================================= document setup
+// The layout designer itself is tested in designer.test.js; here only how the admin screen hosts it.
 describe("document setup", () => {
-  const imageFile = () => new File(["x"], "bill.png", { type: "image/png" });
-  const topInputs = () => screen.getAllByLabelText("Top");
-  // Order of fields in the layout grid: MTDNo, ShipmentRef, Consignor, Consignee, NotifyParty, ...
-  const CONSIGNOR = 2;
-  const NOTIFY = 4;
-
-  test("with no saved template it asks for an upload", async () => {
+  test("is the first section and holds the designer: no old single-template editor", async () => {
     await openAdmin();
-    expect(await screen.findByText("Upload a template image to begin.")).toBeTruthy();
-    expect(screen.queryAllByAltText("Bill template preview")).toHaveLength(0);
-  });
-
-  test("shows the saved template and layout", async () => {
-    state.data["systemSettings/billTemplate"] = {
-      image: TEMPLATE,
-      layout: { Consignor: { top: 100, left: 11, width: 300, height: 30 } },
-      updatedBy: ADMIN_EMAIL,
-    };
-    await openAdmin();
-    await waitFor(() => expect(screen.getAllByAltText("Bill template preview")[0].getAttribute("src")).toBe(TEMPLATE));
-    expect(topInputs()[CONSIGNOR].value).toBe("100");
-    expect(screen.getAllByLabelText("Left")[CONSIGNOR].value).toBe("11");
-    // fields the saved layout does not mention keep their defaults
-    expect(topInputs()[0].value).toBe("48");
-  });
-
-  test("uploading a template compresses it, shows it and saves it to systemSettings/billTemplate", async () => {
-    compressImage.mockResolvedValue({ dataUrl: "data:image/jpeg;base64,COMPRESSED", width: 1240, height: 1754, notA4: false });
-    await openAdmin();
-    const file = imageFile();
-    userEvent.upload(screen.getByLabelText("Upload image"), file);
-    expect(await screen.findByText("New template image saved for the next user session")).toBeTruthy();
-    expect(compressImage).toHaveBeenCalledTimes(1);
-    expect(compressImage.mock.calls[0][0]).toBe(file);
-    expect(compressImage.mock.calls[0][1].maxChars).toBeLessThanOrEqual(900000); // Firestore rule limit
-    const saved = state.data["systemSettings/billTemplate"];
-    expect(saved.image).toBe("data:image/jpeg;base64,COMPRESSED");
-    expect(saved.updatedBy).toBe(ADMIN_EMAIL);
-    expect(saved.layout.Consignor).toEqual({ top: 72, left: 20, width: 390, height: 26 });
-    expect(screen.getAllByAltText("Bill template preview")[0].getAttribute("src")).toBe("data:image/jpeg;base64,COMPRESSED");
-    expect(state.writes.map((w) => w.path)).toEqual(["systemSettings/billTemplate"]);
-  });
-
-  test("an image that cannot be compressed shows the reason and saves nothing", async () => {
-    compressImage.mockRejectedValue(new Error("Please choose a JPG, PNG or WebP image."));
-    await openAdmin();
-    userEvent.upload(screen.getByLabelText("Upload image"), new File(["x"], "doc.pdf", { type: "application/pdf" }));
-    expect(await screen.findByText("Please choose a JPG, PNG or WebP image.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "B/L layouts" })).toBeTruthy();
+    expect(screen.getByLabelText("Layout")).toBeTruthy();
+    expect(screen.queryByText("Upload a template image to begin.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save alignment" })).toBeNull();
     expect(state.writes).toEqual([]);
-    expect(screen.queryAllByAltText("Bill template preview")).toHaveLength(0);
   });
 
-  test("a rejected template save is reported", async () => {
-    compressImage.mockResolvedValue({ dataUrl: "data:image/jpeg;base64,X" });
+  test("the saved layouts (collection bltemplates) are offered in the picker, sorted by name, next to 'New layout'", async () => {
+    state.data["bltemplates/b"] = savedLayout({}, { name: "Zebra" });
+    state.data["bltemplates/a"] = savedLayout({}, { name: "Alpha" });
     await openAdmin();
-    state.failWrites = true;
-    userEvent.upload(screen.getByLabelText("Upload image"), imageFile());
-    expect(await screen.findByText("Missing or insufficient permissions.")).toBeTruthy();
-    expect(state.data["systemSettings/billTemplate"]).toBeUndefined();
+    const picker = screen.getByLabelText("Layout");
+    await waitFor(() => expect(optionTexts(picker)).toEqual(["New layout…", "Alpha", "Zebra"]));
   });
 
-  test("nudge buttons move the selected field; Save alignment writes the layout, keeping the image", async () => {
-    state.data["systemSettings/billTemplate"] = { image: TEMPLATE, layout: {}, updatedBy: ADMIN_EMAIL };
+  test("saving a layout from the admin screen writes only bltemplates/{id} with name, pages, updatedBy, updatedAt", async () => {
     await openAdmin();
-    await waitFor(() => expect(screen.getAllByAltText("Bill template preview").length).toBeGreaterThan(0));
-    userEvent.click(screen.getByRole("button", { name: "NotifyParty" })); // select a field
-    expect(screen.getByRole("heading", { name: "NotifyParty" })).toBeTruthy();
-    userEvent.click(screen.getByRole("button", { name: "↓" })); // top +5
-    userEvent.click(screen.getByRole("button", { name: "↓" }));
-    userEvent.click(screen.getByRole("button", { name: "→" })); // left +5
-    userEvent.click(screen.getByRole("button", { name: "↑" })); // top -5
-    userEvent.click(screen.getByRole("button", { name: "←" })); // left -5
-    userEvent.click(screen.getByRole("button", { name: "→" }));
-    expect(topInputs()[NOTIFY].value).toBe("244"); // 239 + 5
-    expect(screen.getAllByLabelText("Left")[NOTIFY].value).toBe("25"); // 20 + 5
-    expect(topInputs()[CONSIGNOR].value).toBe("72"); // others untouched
-
-    userEvent.click(screen.getByRole("button", { name: "Save alignment" }));
-    expect(await screen.findByText("Template alignment saved successfully")).toBeTruthy();
-    const saved = state.data["systemSettings/billTemplate"];
-    expect(saved.layout.NotifyParty).toEqual({ top: 244, left: 25, width: 390, height: 28 });
-    expect(saved.layout.Consignor).toEqual({ top: 72, left: 20, width: 390, height: 26 });
-    expect(saved.image).toBe(TEMPLATE);
-    expect(saved.updatedBy).toBe(ADMIN_EMAIL);
-    expect(Object.keys(saved.layout)).toHaveLength(24);
-  });
-
-  test("typing coordinates, Reset this field and Reset all", async () => {
-    state.data["systemSettings/billTemplate"] = { image: TEMPLATE, layout: {}, updatedBy: ADMIN_EMAIL };
-    await openAdmin();
-    await waitFor(() => expect(screen.getAllByAltText("Bill template preview").length).toBeGreaterThan(0));
-    fireEvent.change(topInputs()[CONSIGNOR], { target: { value: "123" } });
-    fireEvent.change(screen.getAllByLabelText("Width")[CONSIGNOR], { target: { value: "333" } });
-    fireEvent.change(topInputs()[0], { target: { value: "9" } });
-    expect(topInputs()[CONSIGNOR].value).toBe("123");
-    expect(screen.getAllByLabelText("Width")[CONSIGNOR].value).toBe("333");
-
-    userEvent.click(screen.getByRole("button", { name: "Reset this field" })); // selected field is Consignor
-    expect(topInputs()[CONSIGNOR].value).toBe("72");
-    expect(screen.getAllByLabelText("Width")[CONSIGNOR].value).toBe("390");
-    expect(topInputs()[0].value).toBe("9"); // another field is not reset
-
-    userEvent.click(screen.getByRole("button", { name: "Reset all" }));
-    expect(topInputs()[0].value).toBe("48");
-  });
-
-  test("non-numeric input in a coordinate box becomes 0 rather than NaN", async () => {
-    await openAdmin();
-    fireEvent.change(topInputs()[CONSIGNOR], { target: { value: "" } });
-    expect(topInputs()[CONSIGNOR].value).toBe("0");
-  });
-
-  test("a rejected layout save is reported", async () => {
-    await openAdmin();
-    state.failWrites = true;
-    userEvent.click(screen.getByRole("button", { name: "Save alignment" }));
-    expect(await screen.findByText("Missing or insufficient permissions.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Letterhead 2026" } });
+    userEvent.click(screen.getByRole("button", { name: "Save layout" }));
+    expect(await screen.findByText("Layout saved")).toBeTruthy();
+    expect(state.writes).toHaveLength(1);
+    expect(state.writes[0].path).toMatch(/^bltemplates\/letterhead-2026-/);
+    expect(sorted(Object.keys(state.writes[0].data))).toEqual(sorted(["name", "pages", "updatedBy", "updatedAt"]));
+    expect(state.writes[0].data.updatedBy).toBe(ADMIN_EMAIL);
   });
 });
 
 // ====================================================================== signature
+// The admin's signature image lives in secure/signature (never in the app bundle). The pages are
+// drawn by JobPages (see printpage.test.js); here the hooks the admin screen uses
+// (useSignature + useTemplates) are checked against the Firestore documents.
 describe("signature image", () => {
   const SIG = "approval signature";
   const withSignature = () => (state.data["secure/signature"] = { dataUrl: SIGNATURE, updatedBy: ADMIN_EMAIL });
-  const printable = (props) =>
-    render(<ComponentToPrint templateImage="t.png" layout={{}} {...props} />);
+  const base = () => ({ JobNo: "J1", Consignor: "ACME", typeText: "", attachedSheets: [{ id: 1, marks: "M", description: "D" }] });
 
-  test("an approved B/L shows the signature stored at secure/signature (string 'true')", async () => {
+  function Harness({ doc }) {
+    const signatureSrc = useSignature();
+    const { get } = useTemplates();
+    return <JobPages job={doc} template={get(doc.templateId)} signatureSrc={signatureSrc} />;
+  }
+  const printable = (props) => render(<Harness doc={{ ...base(), ...props }} />);
+
+  test("an approved B/L shows the signature stored at secure/signature (string 'true') on every page", async () => {
     withSignature();
-    printable({ sign: "true", Consignor: "ACME" });
-    const img = await screen.findByAltText(SIG);
-    expect(img.getAttribute("src")).toBe(SIGNATURE);
-    expect(screen.getByText("Approved")).toBeTruthy();
+    printable({ sign: "true" });
+    const imgs = await screen.findAllByAltText(SIG);
+    expect(imgs).toHaveLength(2); // the B/L page and its one attached sheet
+    imgs.forEach((img) => expect(img.getAttribute("src")).toBe(SIGNATURE));
+    expect(screen.getAllByText("Approved")).toHaveLength(2);
   });
 
   test("an approved B/L with a legacy boolean sign shows it too", async () => {
     withSignature();
     printable({ sign: true });
-    expect((await screen.findByAltText(SIG)).getAttribute("src")).toBe(SIGNATURE);
+    expect((await screen.findAllByAltText(SIG))[0].getAttribute("src")).toBe(SIGNATURE);
   });
 
   test.each([
@@ -1292,18 +1276,26 @@ describe("signature image", () => {
     expect(screen.queryByText("Approved")).toBeNull();
   });
 
-  test("showSignature off hides the signature even for an approved B/L", async () => {
+  test("showSignature off hides the signature even for an approved B/L; the stamp has its own switch", async () => {
     withSignature();
     printable({ sign: "true", showSignature: false });
     await settle();
     expect(screen.queryByAltText(SIG)).toBeNull();
-    expect(screen.getByText("Approved")).toBeTruthy(); // the stamp has its own switch
+    expect(screen.getAllByText("Approved").length).toBeGreaterThan(0);
+  });
+
+  test("showStamp off hides the Approved stamp but keeps the signature", async () => {
+    withSignature();
+    printable({ sign: "true", showStamp: false });
+    expect((await screen.findAllByAltText(SIG)).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Approved")).toBeNull();
   });
 
   test("with no signature document nothing is drawn: there is no signature in the bundle to fall back on", async () => {
     printable({ sign: "true" });
     await settle();
     expect(screen.queryByAltText(SIG)).toBeNull();
+    expect(screen.getAllByText("Approved").length).toBeGreaterThan(0); // the stamp does not need the image
     const fs = require("fs");
     const path = require("path");
     const walk = (dir) =>
@@ -1315,23 +1307,20 @@ describe("signature image", () => {
   test("the signature follows a change of the stored image", async () => {
     withSignature();
     printable({ sign: "true" });
-    await screen.findByAltText(SIG);
+    await screen.findAllByAltText(SIG);
     act(() => {
       state.data["secure/signature"] = { dataUrl: "data:image/png;base64,NEWSIG" };
       fake.notify();
     });
-    await waitFor(() => expect(screen.getByAltText(SIG).getAttribute("src")).toBe("data:image/png;base64,NEWSIG"));
+    await waitFor(() => expect(screen.getAllByAltText(SIG)[0].getAttribute("src")).toBe("data:image/png;base64,NEWSIG"));
   });
 
-  test("the attached sheet follows the same rule", async () => {
+  test("a saved layout without its own signature slot still gets the signature (it inherits the standard slot)", async () => {
     withSignature();
-    const { unmount } = render(<AttachedSheet sign="true" />);
-    expect((await screen.findByAltText(SIG)).getAttribute("src")).toBe(SIGNATURE);
-    unmount();
-    render(<AttachedSheet sign="false" />);
-    await settle();
-    expect(screen.queryByAltText(SIG)).toBeNull();
-    expect(screen.queryByText("Approved")).toBeNull();
+    state.data["bltemplates/wide"] = savedLayout({ Consignor: { x: 111, y: 222, w: 300, h: 40 } });
+    printable({ sign: "true", templateId: "wide" });
+    const sig = (await screen.findAllByAltText(SIG))[0];
+    expect(sig.style.left).toBe(`${STANDARD_TEMPLATE.pages.bl.signature.x}px`);
   });
 
   test("in the admin review modal a pending job has no signature or stamp even though a signature exists", async () => {
@@ -1374,13 +1363,14 @@ describe("the admin never writes B/L content", () => {
     userEvent.selectOptions(revisionSelect(), "anna@bd.test");
     userEvent.click(screen.getByRole("button", { name: "Send for revise" }));
     await screen.findByText("Revision requested for J3");
-    // user management and template
+    // user management and a print layout
     goTo("User management");
     userEvent.selectOptions(screen.getByLabelText("Role for bob@bd.test"), "admin");
     await screen.findByText("Role updated");
     goTo("Document setup");
-    userEvent.click(screen.getByRole("button", { name: "Save alignment" }));
-    await screen.findByText("Template alignment saved successfully");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Letterhead" } });
+    userEvent.click(screen.getByRole("button", { name: "Save layout" }));
+    await screen.findByText("Layout saved");
 
     // content never changed
     for (const [k, id] of [["a", a], ["b", b], ["c", c]]) {
@@ -1388,8 +1378,8 @@ describe("the admin never writes B/L content", () => {
     }
     // every write is to a path the admin screen may touch, and bldraft writes are workflow keys only
     const paths = state.writes.map((w) => w.path);
-    paths.forEach((p) => expect(p).toMatch(/^(bldraft\/|notifications\/|users\/uid_[a-z0-9]+$|systemSettings\/billTemplate$)/));
-    expect(paths.some((p) => /\/lanes\/|\/parties\/|^secure\//.test(p))).toBe(false);
+    paths.forEach((p) => expect(p).toMatch(/^(bldraft\/|notifications\/|users\/uid_[a-z0-9]+$|bltemplates\/[a-z0-9-]+$)/));
+    expect(paths.some((p) => /\/lanes\/|\/parties\/|^secure\/|^systemSettings\//.test(p))).toBe(false);
     const bld = bldWrites();
     expect(bld).toHaveLength(3);
     bld.forEach((w) => expect(Object.keys(w.data).filter((k) => !ALLOWED_ADMIN_KEYS.includes(k))).toEqual([]));
